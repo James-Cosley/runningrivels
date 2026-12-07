@@ -1829,7 +1829,7 @@ if not st.session_state["user"]:
             df_lead["Total Miles"] = df_lead["Total Miles"].round(1)
             st.dataframe(df_lead, use_container_width=True, hide_index=True)
         if leaderboard_rows:  # or if not df.empty:
-    st.dataframe(df)
+            st.dataframe(df)
         else:
             st.markdown(
                 """
