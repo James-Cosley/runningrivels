@@ -21,11 +21,11 @@ except ImportError:
 
 # Front-loaded SEO title for Google Search ("running", "running rivals", "running tracker")
 st.set_page_config(
-    page_title="Running Rivals | Free Running Tracker, Cross-Team Rivalries & Athletic.net Converter",
+    page_title="Running Rivals | Find Your Rival, Free Running Tracker & Athletic.net Converter",
     page_icon="🏃",
     layout="wide",
     menu_items={
-        "About": "Running Rivals — Free running mileage tracker, cross-team rivalry challenges, AI Athletic.net course converter, VDOT pace calculator, and NCAA recruiting standards."
+        "About": "Running Rivals — Find your running rival, free mileage tracker, cross-team rivalry challenges, AI Athletic.net course converter, and VDOT pace calculator."
     },
 )
 
@@ -46,10 +46,11 @@ def inject_seo_metadata():
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
         "description": (
             "Running Rivals is a free running tracker and cross-team rivalry platform featuring "
-            "an AI Athletic.net course-to-course converter, 100m vs 1600m event equalizer, "
-            "Jack Daniels VDOT calculator, negative split planner, and NCAA recruiting standards."
+            "AI rival matchmaking by race PRs, an AI Athletic.net course-to-course converter, "
+            "100m vs 1600m event equalizer, Jack Daniels VDOT calculator, and NCAA recruiting standards."
         ),
         "featureList": [
+            "AI Rival Matchmaker by race PRs",
             "Running mileage and streak tracker",
             "Cross-team head-to-head running rivalries",
             "AI Athletic.net course-to-course time converter",
@@ -73,10 +74,10 @@ def inject_seo_metadata():
             }}
             tag.setAttribute('content', content);
           }};
-          setMeta('name', 'description', 'Running Rivals: Free running mileage tracker, head-to-head team rivalries, AI Athletic.net course converter (Woodbridge to Mt. SAC), VDOT calculator, and split timer.');
+          setMeta('name', 'description', 'Running Rivals: Find your running rival with AI, track daily mileage, challenge rivals across schools, and convert any Athletic.net race.');
           setMeta('name', 'robots', 'index, follow');
-          setMeta('property', 'og:title', 'Running Rivals | Free Running Tracker & Cross-Team Rivalries');
-          setMeta('property', 'og:description', 'Track your daily running mileage, challenge rivals across schools, convert any Athletic.net race with AI, and calculate VDOT training paces.');
+          setMeta('property', 'og:title', 'Running Rivals | Find Your Rival & Free Running Tracker');
+          setMeta('property', 'og:description', 'Find your closest running rival by race PRs, track your daily mileage, and challenge runners across schools.');
           setMeta('property', 'og:type', 'website');
           setMeta('property', 'og:url', '{canonical_url}');
           let canon = head.querySelector('link[rel="canonical"]');
@@ -539,19 +540,21 @@ def convert_points_to_event_seconds(points: float, target_event: str) -> float:
 
 
 # ---------------------------------------------------------
-# AI Rival Matchmaker (Finds Closest Runner by Race PRs / Fitness)
+# AI Rival Matchmaker (Works for Both Logged-In Users & Guests)
 # ---------------------------------------------------------
-def ai_find_best_rival_match(cur, username: str, my_prs: dict, my_week_miles: float):
+def ai_find_best_rival_match(cur, exclude_username: str, my_prs: dict, my_week_miles: float):
     """
-    Compares the user's saved race PRs against every other runner in the database.
+    Compares saved or guest race PRs against every runner in the database.
     Uses direct event time differences when both have the same event PR, or
     1000-point cross-event fitness score when comparing across different events.
-    Falls back to weekly mileage similarity if neither runner has PRs yet.
     """
-    cur.execute(
-        "SELECT username, team, pr_100, pr_400, pr_1600, pr_3200, pr_5k FROM users WHERE username != ?",
-        (username,),
-    )
+    if exclude_username:
+        cur.execute(
+            "SELECT username, team, pr_100, pr_400, pr_1600, pr_3200, pr_5k FROM users WHERE username != ?",
+            (exclude_username,),
+        )
+    else:
+        cur.execute("SELECT username, team, pr_100, pr_400, pr_1600, pr_3200, pr_5k FROM users")
     candidates = cur.fetchall()
     if not candidates:
         return None
@@ -588,7 +591,11 @@ def ai_find_best_rival_match(cur, username: str, my_prs: dict, my_week_miles: fl
                 c_secs[short_k] = s
                 c_pts[short_k] = compute_cross_event_points(bench_k, s)
 
-        # Priority 1: Direct head-to-head shared event PR comparison
+        cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (c_user,))
+        c_runs = cur.fetchall()
+        c_wk = round(sum(float(x[1]) for x in c_runs if parse_run_date_safe(x[0]) >= wk_start), 1)
+        c_tot = round(sum(float(x[1]) for x in c_runs), 1)
+
         shared_events = [k for k in my_secs if k in c_secs]
         if shared_events:
             diffs = []
@@ -600,10 +607,9 @@ def ai_find_best_rival_match(cur, username: str, my_prs: dict, my_week_miles: fl
             closest_pct, closest_sec, best_ev = diffs[0]
             penalty = closest_pct * 100.0
             reason = (
-                f"Matched on **{best_ev} PR**: your `{my_prs[best_ev]}` vs. `{c_raw[best_ev]}` "
+                f"Matched on **{best_ev} PR**: your `{my_prs[best_ev]}` vs. **{c_user}'s** `{c_raw[best_ev]}` "
                 f"(only **{closest_sec:.1f}s** apart!)"
             )
-        # Priority 2: Cross-event fitness equalizer (e.g., 1600m runner vs 5K or 400m runner)
         elif my_avg_pts is not None and c_pts:
             c_avg_pts = sum(c_pts.values()) / len(c_pts)
             pts_gap = abs(my_avg_pts - c_avg_pts)
@@ -612,17 +618,13 @@ def ai_find_best_rival_match(cur, username: str, my_prs: dict, my_week_miles: fl
             c_best_ev = next(iter(c_pts.keys()))
             reason = (
                 f"Cross-event fitness match (**{round(my_avg_pts)} pts** vs. **{round(c_avg_pts)} pts**): "
-                f"your `{my_prs[my_best_ev]}` {my_best_ev} matches `{c_raw[c_best_ev]}` {c_best_ev}."
+                f"your `{my_prs[my_best_ev]}` {my_best_ev} equals `{c_raw[c_best_ev]}` {c_best_ev}."
             )
-        # Priority 3: Weekly mileage similarity fallback
         else:
-            cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (c_user,))
-            c_wk = sum(float(x[1]) for x in cur.fetchall() if parse_run_date_safe(x[0]) >= wk_start)
             mi_gap = abs(my_week_miles - c_wk)
             penalty = 1000.0 + mi_gap
             reason = (
-                f"Matched on current weekly volume (**{my_week_miles} mi** vs. **{round(c_wk, 1)} mi**). "
-                f"Add race PRs in **Shoes, PRs & Recruiting** for exact time matching!"
+                f"Active runner on **{c_team or 'Open Crew'}** (`{c_wk} mi` this week, `{c_tot} mi` lifetime)."
             )
 
         if penalty < best_penalty:
@@ -631,6 +633,9 @@ def ai_find_best_rival_match(cur, username: str, my_prs: dict, my_week_miles: fl
                 "username": c_user,
                 "team": c_team or "Independent",
                 "reason": reason,
+                "week_miles": c_wk,
+                "total_miles": c_tot,
+                "prs": c_raw,
             }
 
     return best_match
@@ -737,28 +742,6 @@ def build_split_strategy_table(
         })
 
     return pd.DataFrame(rows), first_400_sec
-
-
-# ---------------------------------------------------------
-# AdSense Display Slot Helper
-# ---------------------------------------------------------
-def render_adsense_slot(ad_slot_id: str = ""):
-    if not ad_slot_id:
-        return
-    html_code = f"""
-    <div style="text-align:center; margin: 8px 0;">
-      <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8959255234600715"
-           crossorigin="anonymous"></script>
-      <ins class="adsbygoogle"
-           style="display:block"
-           data-ad-client="ca-pub-8959255234600715"
-           data-ad-slot="{ad_slot_id}"
-           data-ad-format="auto"
-           data-full-width-responsive="true"></ins>
-      <script>(adsbygoogle = window.adsbygoogle || []).push({{}});</script>
-    </div>
-    """
-    components.html(html_code, height=110)
 
 
 # ---------------------------------------------------------
@@ -1398,10 +1381,20 @@ inject_seo_metadata()
 
 if "user" not in st.session_state:
     st.session_state["user"] = None
+if "show_find_rival_hero" not in st.session_state:
+    st.session_state["show_find_rival_hero"] = False
+if "show_auth_box" not in st.session_state:
+    st.session_state["show_auth_box"] = False
+if "pending_rival" not in st.session_state:
+    st.session_state["pending_rival"] = ""
+if "pending_pr" not in st.session_state:
+    st.session_state["pending_pr"] = ("1600m", "")
 
 query_crew = st.query_params.get("crew", "").strip()
+if st.query_params.get("auth", "") == "1":
+    st.session_state["show_auth_box"] = True
 
-# High-Contrast Dark Theme CSS (prevents light-mode text from disappearing on dark navy)
+# High-Contrast Dark Theme CSS
 st.markdown(
     """
     <style>
@@ -1437,6 +1430,7 @@ st.markdown(
     button[kind="primary"] {
         background-color: #0284c7 !important;
         color: #ffffff !important;
+        font-weight: 700 !important;
     }
     [data-testid="stExpander"], [data-testid="stForm"] {
         background-color: #111c3a !important;
@@ -1453,6 +1447,20 @@ st.markdown(
         background-color: #1c2541 !important;
         color: #38bdf8 !important;
     }
+    .hero-card {
+        background: linear-gradient(135deg, #111c3a 0%, #1c2541 100%);
+        border: 2px solid #38bdf8;
+        border-radius: 16px;
+        padding: 28px;
+        margin-bottom: 18px;
+    }
+    .signin-link-box {
+        background-color: #0f172a;
+        border: 1px solid #38bdf8;
+        border-radius: 12px;
+        padding: 16px 20px;
+        margin-top: 12px;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -1460,8 +1468,8 @@ st.markdown(
 
 hdr_left, hdr_right = st.columns([4, 1.3])
 with hdr_left:
-    st.title("🏃 RUNNING RIVALS — Running Tracker & Cross-Team Rivalries")
-    st.caption("Free Running Mileage Tracker • Cross-Team Rivalries • AI Athletic.net Course Converter • NCAA Recruiting & VDOT")
+    st.title("🏃 RUNNING RIVALS")
+    st.caption("Find Your Running Rival • Free Mileage Tracker • Cross-Team Showdowns • AI Athletic.net Course Converter")
 with hdr_right:
     st.write("")
     active_webhook = ""
@@ -1471,19 +1479,125 @@ with hdr_right:
     render_help_center(active_webhook)
 
 # ---------------------------------------------------------
-# Logged-Out Landing View (SEO-Rich Public Content + ?crew= Links)
+# Logged-Out Landing View ("Find Your Rival" Hero First!)
 # ---------------------------------------------------------
 if not st.session_state["user"]:
-    left_col, right_col = st.columns([1.05, 1.15])
+    st.markdown(
+        """
+        <div class="hero-card">
+            <h2 style="margin-top:0; font-size: 32px;">⚔️ Find Your Rival</h2>
+            <p style="font-size: 17px; color: #cbd5e1; margin-bottom: 0;">
+                Match with a runner who has similar race times, compare weekly mileage head-to-head,
+                and turn every training run into a competition.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-    with left_col:
+    cta_c1, cta_c2, cta_c3 = st.columns([2, 1.2, 1.8])
+    with cta_c1:
+        if st.button("⚔️ Find Your Rival", type="primary", use_container_width=True):
+            st.session_state["show_find_rival_hero"] = True
+            conn_g = get_db(sync_first=True)
+            cur_g = conn_g.cursor()
+            guest_match = ai_find_best_rival_match(cur_g, "", {}, 20.0)
+            if guest_match:
+                st.session_state["guest_matched_rival"] = guest_match
+    with cta_c2:
+        if st.button("🔐 Sign In / Join Free", use_container_width=True):
+            st.session_state["show_auth_box"] = not st.session_state["show_auth_box"]
+
+    # Interactive "Find Your Rival" Panel (Opens immediately on click!)
+    if st.session_state["show_find_rival_hero"]:
+        with st.container(border=True):
+            st.markdown("### 🤖 AI Rival Matchmaker & About Running Rivals")
+            st.markdown(
+                "**How Running Rivals Works:** Enter any race PR below (or let AI match you instantly) to see "
+                "who on the platform matches your speed. Track daily miles, sync Apple Watch / Garmin `.GPX` runs, "
+                "convert any Athletic.net course with AI, and battle rivals across schools every week."
+            )
+
+            g_col1, g_col2, g_col3 = st.columns([1.2, 1.2, 1.3])
+            with g_col1:
+                guest_ev = st.selectbox(
+                    "Your Main Event",
+                    ["1600m", "5K", "3200m", "400m", "100m"],
+                    index=0,
+                    key="guest_ev_sel",
+                )
+            with g_col2:
+                default_guest_mark = {"1600m": "4:55", "5K": "17:45", "3200m": "10:40", "400m": "54.0", "100m": "11.80"}[guest_ev]
+                guest_pr = st.text_input("Your Race Time (MM:SS)", value=default_guest_mark, key="guest_pr_in")
+            with g_col3:
+                st.write("")
+                st.write("")
+                if st.button("🎯 Match by My Race Time", type="primary", use_container_width=True):
+                    conn_g = get_db(sync_first=True)
+                    cur_g = conn_g.cursor()
+                    guest_match = ai_find_best_rival_match(cur_g, "", {guest_ev: guest_pr}, 20.0)
+                    if guest_match:
+                        st.session_state["guest_matched_rival"] = guest_match
+                        st.session_state["pending_pr"] = (guest_ev, guest_pr)
+
+            matched = st.session_state.get("guest_matched_rival")
+            if matched:
+                st.session_state["pending_rival"] = matched["username"]
+                pr_summary_bits = [f"**{k}:** `{v}`" for k, v in matched["prs"].items() if v]
+                pr_line = "  •  ".join(pr_summary_bits) if pr_summary_bits else "Building their PR profile"
+
+                st.success(
+                    f"### ⚔️ Your AI-Matched Rival: **{matched['username']}** ({matched['team']})\n"
+                    f"{matched['reason']}\n\n"
+                    f"**Rival Stats:** `{matched['week_miles']} mi` this week  |  `{matched['total_miles']} mi` total  |  {pr_line}"
+                )
+
+                st.markdown(
+                    """
+                    <div class="signin-link-box">
+                        <span style="font-size:18px; font-weight:700;">🔥 Want to keep the rivalry going?</span>
+                        <a href="#sign-in-section" style="color:#38bdf8; font-size:18px; font-weight:700; text-decoration:underline; margin-left:8px;">
+                            Sign in here →
+                        </a>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                if st.button(f"🚀 Sign In or Create Free Account to Lock In {matched['username']}", type="primary"):
+                    st.session_state["show_auth_box"] = True
+            else:
+                st.info("No runners in the database yet—create a free account below to be #1 and invite your rival!")
+                st.markdown(
+                    """
+                    <div class="signin-link-box">
+                        <span style="font-size:18px; font-weight:700;">🔥 Want to keep the rivalry going?</span>
+                        <a href="#sign-in-section" style="color:#38bdf8; font-size:18px; font-weight:700; text-decoration:underline; margin-left:8px;">
+                            Sign in here →
+                        </a>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+    st.markdown('<div id="sign-in-section"></div>', unsafe_allow_html=True)
+
+    # Sign In / Create Free Account Section (Highlighted whenever "Sign in here" is clicked)
+    if st.session_state["show_auth_box"] or st.session_state["show_find_rival_hero"] or query_crew:
+        st.divider()
+        auth_header = (
+            f"### 🔐 Sign In Here to Lock In **{st.session_state['pending_rival']}** as Your Rival"
+            if st.session_state["pending_rival"]
+            else "### 🔐 Sign In or Create Your Free Account"
+        )
+        st.markdown(auth_header)
+
         tab_login, tab_signup = st.tabs(["Sign In", "Create Free Account"])
 
         with tab_login:
             with st.form("login_form"):
                 u_in = st.text_input("Username")
                 p_in = st.text_input("Password", type="password")
-                if st.form_submit_button("Sign In"):
+                if st.form_submit_button("Sign In", type="primary"):
                     conn = get_db(sync_first=True)
                     cur = conn.cursor()
                     cur.execute(
@@ -1492,7 +1606,15 @@ if not st.session_state["user"]:
                     )
                     row = cur.fetchone()
                     if row:
-                        st.session_state["user"] = row[0]
+                        logged_u = row[0]
+                        if st.session_state["pending_rival"] and st.session_state["pending_rival"] != logged_u:
+                            cur.execute(
+                                "UPDATE users SET rival = ? WHERE username = ?",
+                                (st.session_state["pending_rival"], logged_u),
+                            )
+                            conn.commit()
+                            safe_sync(conn)
+                        st.session_state["user"] = logged_u
                         st.rerun()
                     else:
                         st.error("Invalid username or password.")
@@ -1506,7 +1628,7 @@ if not st.session_state["user"]:
                     value=query_crew,
                     placeholder="e.g., Ramona XC",
                 )
-                if st.form_submit_button("Create Account"):
+                if st.form_submit_button("Create Free Account & Start Rivalry", type="primary"):
                     if not new_u.strip() or not new_p:
                         st.error("Username and password are required.")
                     else:
@@ -1516,16 +1638,42 @@ if not st.session_state["user"]:
                         if cur.fetchone():
                             st.error("That username is already taken.")
                         else:
+                            locked_riv = (
+                                st.session_state["pending_rival"]
+                                if st.session_state["pending_rival"] != new_u.strip()
+                                else ""
+                            )
+                            p_ev, p_val = st.session_state["pending_pr"]
+                            init_100 = p_val if p_ev == "100m" else ""
+                            init_400 = p_val if p_ev == "400m" else ""
+                            init_1600 = p_val if p_ev == "1600m" else ""
+                            init_3200 = p_val if p_ev == "3200m" else ""
+                            init_5k = p_val if p_ev == "5K" else ""
+
                             cur.execute(
-                                "INSERT INTO users (username, password_hash, team) VALUES (?, ?, ?)",
-                                (new_u.strip(), hash_password(new_p), new_team.strip()),
+                                "INSERT INTO users (username, password_hash, team, rival, pr_100, pr_400, pr_1600, pr_3200, pr_5k) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                (
+                                    new_u.strip(),
+                                    hash_password(new_p),
+                                    new_team.strip(),
+                                    locked_riv,
+                                    init_100,
+                                    init_400,
+                                    init_1600,
+                                    init_3200,
+                                    init_5k,
+                                ),
                             )
                             conn.commit()
                             safe_sync(conn)
                             st.session_state["user"] = new_u.strip()
                             st.rerun()
 
-        st.divider()
+    st.divider()
+    left_col, right_col = st.columns([1.05, 1.15])
+
+    with left_col:
         conn = get_db()
         cur = conn.cursor()
         if query_crew:
@@ -1561,10 +1709,10 @@ if not st.session_state["user"]:
             "### Why Runners & Cross Country Teams Use Running Rivals\n"
             "**Running Rivals** (`runningrivels.com`) is a free running log, track & cross country calculator, "
             "and head-to-head rivalry app built for high school, college, and club runners:\n"
+            "- **AI Rival Matchmaker:** Automatically finds the runner with race times closest to yours.\n"
             "- **Cross-Team Running Rivalries:** Challenge any runner from your school or a rival team in weekly mileage battles.\n"
             "- **AI Athletic.net Course Converter:** Convert times automatically between Woodbridge, Mt. SAC, Woodward Park, Crystal Springs, and any race on Athletic.net.\n"
-            "- **100m Sprinter vs. 1600m / 5K Equalizer:** Compare sprint times against distance PRs on a 1,000-point scale.\n"
-            "- **Free GPX Watch Splits, VDOT Paces & NCAA Recruiting Standards:** Built-in Jack Daniels VDOT training zones, negative split pacing plans, and D1/D2/D3 recruiting benchmarks."
+            "- **100m Sprinter vs. 1600m / 5K Equalizer:** Compare sprint times against distance PRs on a 1,000-point scale."
         )
 
     with right_col:
@@ -1573,8 +1721,7 @@ if not st.session_state["user"]:
     with st.expander("About Running Rivals, Privacy Policy & Terms"):
         st.write(
             "Running Rivals stores your username, logged running mileage, and optional race PRs "
-            "to power team leaderboards, cross-school rivalries, and running streak tracking. Google AdSense may use cookies "
-            "to serve relevant ads."
+            "to power team leaderboards, cross-school rivalries, and running streak tracking."
         )
     st.stop()
 
