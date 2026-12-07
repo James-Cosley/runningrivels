@@ -583,7 +583,6 @@ def build_virtual_ai_rival_payload(my_prs: dict, my_week_miles: float, seed_hint
     rng = random.Random(f"{seed_hint}:{primary_ev}:{primary_val}:{round(my_week_miles, 1)}")
     ai_name, ai_team = rng.choice(AI_RIVAL_PROFILES)
 
-    # AI rival sits within +/- 8 fitness points (~1–3 seconds faster or slower)
     rival_pts = max(80.0, min(960.0, base_pts + rng.uniform(-7.0, 9.0)))
 
     prs_out = {}
@@ -897,7 +896,6 @@ def ai_find_best_rival_match(cur, exclude_username: str, my_prs: dict, my_week_m
                 "is_ai": bool(c_is_ai),
             }
 
-    # If no close human runner exists yet, generate an AI Rival matched to their times!
     if best_match is None:
         if conn is not None:
             return ensure_virtual_ai_rival_in_db(conn, cur, exclude_username or "guest", my_prs, my_week_miles)
@@ -2246,7 +2244,6 @@ with tab_rival:
     all_other_rows = cur.fetchall()
 
     if not all_other_rows:
-        # Automatically seed a custom AI Rival so the user can compete immediately
         ensure_virtual_ai_rival_in_db(
             conn,
             cur,
@@ -2388,7 +2385,6 @@ with tab_rival:
             "INSERT INTO nudges (sender, receiver, message, created_at) VALUES (?, ?, ?, ?)",
             (username, chosen_rival, challenge_to_send, get_local_now().strftime("%Y-%m-%d %H:%M")),
         )
-        # If challenging an AI rival, they immediately fire back a taunt!
         if "[AI]" in chosen_rival:
             reply_taunt = generate_ai_rival_taunt(
                 chosen_rival,
