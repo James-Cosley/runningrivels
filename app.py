@@ -50,7 +50,7 @@ inject_adsense_into_head()
 # 2. PAGE CONFIG (MUST BE FIRST STREAMLIT COMMAND)
 # ---------------------------------------------------------
 st.set_page_config(
-    page_title="Running Rivals — Daily Running Streaks, Miles & Team Leaderboard",
+    page_title="Running Rivals — Daily Running Streaks, Splits Calculator & Leaderboard",
     page_icon="🏃",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -262,7 +262,8 @@ def init_db():
             selected_rival TEXT DEFAULT '',
             weekly_goal REAL DEFAULT 25.0,
             shoe_name TEXT DEFAULT 'Daily Trainers',
-            shoe_miles REAL DEFAULT 0.0
+            shoe_miles REAL DEFAULT 0.0,
+            team_name TEXT DEFAULT ''
         )
     """)
     c.execute("""
@@ -300,6 +301,15 @@ def init_db():
             UNIQUE(athlete_name, meet_name, event_name, finish_time)
         )
     """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS rival_nudges (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sender_name TEXT,
+            recipient_name TEXT,
+            message TEXT,
+            sent_at TEXT
+        )
+    """)
 
     u_cols = [row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()]
     migrations = [
@@ -310,7 +320,8 @@ def init_db():
         ("selected_rival", "TEXT DEFAULT ''"),
         ("weekly_goal", "REAL DEFAULT 25.0"),
         ("shoe_name", "TEXT DEFAULT 'Daily Trainers'"),
-        ("shoe_miles", "REAL DEFAULT 0.0")
+        ("shoe_miles", "REAL DEFAULT 0.0"),
+        ("team_name", "TEXT DEFAULT ''")
     ]
     for col_name, col_def in migrations:
         if col_name not in u_cols:
@@ -351,7 +362,6 @@ def format_hms(total_sec):
     return f"{mins}:{secs:02d}"
 
 def predict_race_times(avg_pace_min_per_mi):
-    """Uses Riegel's formula T2 = T1 * (D2 / D1)^1.06 anchored on 1-mile pace."""
     t1_sec = avg_pace_min_per_mi * 60.0
     distances = [
         ("1600m", 0.9942),
@@ -359,11 +369,7 @@ def predict_race_times(avg_pace_min_per_mi):
         ("10K (6.21 mi)", 6.21371),
         ("Half Marathon", 13.1094),
     ]
-    preds = {}
-    for label, d2 in distances:
-        t2_sec = t1_sec * (d2 ** 1.06)
-        preds[label] = format_hms(t2_sec)
-    return preds
+    return {label: format_hms(t1_sec * (d2 ** 1.06)) for label, d2 in distances}
 
 def calculate_running_streak(run_dates_list, frozen_dates_csv):
     active_dates = set(run_dates_list)
@@ -387,6 +393,33 @@ def calculate_running_streak(run_dates_list, frozen_dates_csv):
         streak += 1
         cursor -= timedelta(days=1)
     return streak
+
+def render_public_splits_calculator():
+    st.subheader("⏱️ Track Splits & Training Pace Calculator")
+    st.caption("Calculate 400m lap splits and personalized training zones from any goal race time.")
+    calc_distances = {
+        "800m (2 Laps)": 800,
+        "1600m (4 Laps)": 1600,
+        "1 Mile (1609m)": 1609.34,
+        "3200m (8 Laps)": 3200,
+        "5K (5,000m)": 5000,
+        "10K (10,000m)": 10000,
+    }
+    c1, c2, c3 = st.columns([2, 1, 1])
+    sel_dist = c1.selectbox("Race Distance", list(calc_distances.keys()), index=4, key="pub_calc_dist")
+    goal_min = c2.number_input("Goal Minutes", min_value=1, max_value=180, value=18, step=1, key="pub_calc_min")
+    goal_sec = c3.number_input("Goal Seconds", min_value=0, max_value=59, value=30, step=1, key="pub_calc_sec")
+
+    total_sec = goal_min * 60 + goal_sec
+    meters = calc_distances[sel_dist]
+    sec_per_400 = total_sec / (meters / 400.0)
+    sec_per_mile = total_sec / (meters / 1609.34)
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("400m Lap Split", format_seconds(sec_per_400))
+    m2.metric("Goal Mile Pace", f"{format_seconds(sec_per_mile)} /mi")
+    m3.metric("Tempo Pace (+25s/mi)", f"{format_seconds(sec_per_mile + 25)} /mi")
+    m4.metric("Easy Run Pace (+75s/mi)", f"{format_seconds(sec_per_mile + 75)} /mi")
 
 # ---------------------------------------------------------
 # 6. DAILY CHALLENGES & 2026 ATHLETIC.NET GRABBER
@@ -514,7 +547,7 @@ def grab_2026_athletic_net_races(search_term):
 
 def get_rival_candidates(current_username, current_full_name):
     conn = get_db()
-    users_df = pd.read_sql_query("SELECT username, full_name FROM users", conn)
+    users_df = pd.read_sql_query("SELECT username, full_name, team_name FROM users", conn)
     runs_all = pd.read_sql_query("SELECT username, miles, minutes FROM runs", conn)
     races_2026 = pd.read_sql_query(
         "SELECT athlete_name, meet_name, event_name, finish_time, minutes, miles FROM athletic_2026_races WHERE race_year = 2026",
@@ -529,6 +562,7 @@ def get_rival_candidates(current_username, current_full_name):
         if uname == current_username:
             continue
         dname = u_row["full_name"] if u_row["full_name"] else uname
+        tname = f" [{u_row['team_name']}]" if u_row.get("team_name") else ""
         u_runs = runs_all[runs_all["username"] == uname]
         tot_mi = u_runs["miles"].sum() if not u_runs.empty else 0.0
         tot_min = u_runs["minutes"].sum() if not u_runs.empty else 0.0
@@ -536,7 +570,7 @@ def get_rival_candidates(current_username, current_full_name):
             pace = round(tot_min / tot_mi, 2)
             est_5k = format_seconds(int(pace * 3.10686 * 60))
             candidates.append({
-                "Rival Name": dname,
+                "Rival Name": f"{dname}{tname}",
                 "Source": "RunningRivals Member",
                 "Event / Activity": f"{tot_mi:.1f} mi logged",
                 "Pace (min/mi)": pace,
@@ -560,7 +594,7 @@ def get_rival_candidates(current_username, current_full_name):
     return pd.DataFrame(candidates)
 
 # ---------------------------------------------------------
-# 7. SESSION STATE & AUTHENTICATION VIEW (ADSENSE FRIENDLY)
+# 7. SESSION STATE & AUTHENTICATION VIEW (PUBLIC TOOLS + SEO)
 # ---------------------------------------------------------
 if "logged_in_user" not in st.session_state:
     st.session_state.logged_in_user = None
@@ -575,7 +609,7 @@ if not st.session_state.logged_in_user:
     st.markdown(
         """
         <p style="text-align:center; max-width:780px; margin:0 auto 1.5rem auto;">
-        <strong>Running Rivals</strong> is a free daily running streak tracker, training log, and 2026 Athletic.net rival matcher built for cross country, track, and distance runners.
+        <strong>Running Rivals</strong> is a free daily running streak tracker, track splits calculator, and 2026 Athletic.net rival matcher built for cross country, track, and distance runners.
         </p>
         """,
         unsafe_allow_html=True,
@@ -604,6 +638,7 @@ if not st.session_state.logged_in_user:
         with st.form("signup_form"):
             new_u = st.text_input("Choose Username")
             full_n = st.text_input("Your Full Name (for 2026 Athletic.net race lookup)")
+            team_n = st.text_input("School / Club Team Crew (optional, e.g. Ramona XC)")
             new_p = st.text_input("Choose Password", type="password")
             if st.form_submit_button("Create Account"):
                 if not new_u.strip() or not new_p:
@@ -613,8 +648,8 @@ if not st.session_state.logged_in_user:
                         conn = get_db()
                         c = conn.cursor()
                         c.execute(
-                            "INSERT INTO users (username, password_hash, full_name, gems, streak_freezes, frozen_dates) VALUES (?, ?, ?, 0, 0, '')",
-                            (new_u.strip(), hash_pw(new_p), full_n.strip() or new_u.strip())
+                            "INSERT INTO users (username, password_hash, full_name, team_name, gems, streak_freezes, frozen_dates) VALUES (?, ?, ?, ?, 0, 0, '')",
+                            (new_u.strip(), hash_pw(new_p), full_n.strip() or new_u.strip(), team_n.strip())
                         )
                         conn.commit()
                         conn.close()
@@ -623,6 +658,32 @@ if not st.session_state.logged_in_user:
                         st.rerun()
                     except Exception:
                         st.error("Username already taken.")
+
+    st.divider()
+    render_public_splits_calculator()
+
+    st.divider()
+    # Public Top 5 Mileage & Streak Preview Board
+    conn = get_db()
+    pub_users = pd.read_sql_query("SELECT username, full_name, team_name FROM users", conn)
+    pub_runs = pd.read_sql_query("SELECT username, miles, week_id FROM runs", conn)
+    conn.close()
+    if not pub_users.empty and not pub_runs.empty:
+        st.subheader("🏆 Live Community Mileage Leaders")
+        top_rows = []
+        for _, ur in pub_users.iterrows():
+            uruns = pub_runs[pub_runs["username"] == ur["username"]]
+            if not uruns.empty:
+                top_rows.append({
+                    "Runner": ur["full_name"] or ur["username"],
+                    "Team Crew": ur["team_name"] or "Independent",
+                    "Weeks Active": uruns["week_id"].nunique(),
+                    "Total Miles": round(uruns["miles"].sum(), 1)
+                })
+        if top_rows:
+            top_df = pd.DataFrame(top_rows).sort_values(by="Total Miles", ascending=False).head(5).reset_index(drop=True)
+            top_df.index += 1
+            st.dataframe(top_df, use_container_width=True)
 
     st.divider()
     f1, f2, f3 = st.columns(3)
@@ -643,8 +704,8 @@ if not st.session_state.logged_in_user:
     with f3:
         st.markdown("""
         <div class="card">
-            <h4>🏅 Race & Shoe Analytics</h4>
-            <p>Predict your 1600m, 5K, 10K, and Half Marathon times automatically and monitor mileage on your running shoes.</p>
+            <h4>🏅 PR Trophy Case & Shoe Log</h4>
+            <p>Track personal records, predict 1600m to Half Marathon race times, and monitor mileage on your running shoes.</p>
         </div>
         """, unsafe_allow_html=True)
 
@@ -665,7 +726,7 @@ current_week_id = get_week_id_from_date(datetime.today())
 
 conn = get_db()
 user_row = conn.execute(
-    "SELECT full_name, gems, streak_freezes, frozen_dates, selected_rival, weekly_goal, shoe_name, shoe_miles FROM users WHERE username = ?",
+    "SELECT full_name, gems, streak_freezes, frozen_dates, selected_rival, weekly_goal, shoe_name, shoe_miles, team_name FROM users WHERE username = ?",
     (user,)
 ).fetchone()
 runs_df = pd.read_sql_query("SELECT * FROM runs WHERE username = ? ORDER BY run_date DESC, id DESC", conn, params=(user,))
@@ -673,6 +734,11 @@ today_challenge_row = conn.execute(
     "SELECT id, status, gems_earned FROM challenge_logs WHERE username = ? AND challenge_date = ?",
     (user, today_str)
 ).fetchone()
+nudges_df = pd.read_sql_query(
+    "SELECT id, sender_name, message, sent_at FROM rival_nudges WHERE recipient_name LIKE ? ORDER BY id DESC LIMIT 3",
+    conn,
+    params=(f"%{user}%",)
+)
 conn.close()
 
 saved_full_name = user_row[0] if (user_row and user_row[0]) else user
@@ -683,6 +749,7 @@ saved_rival = user_row[4] if (user_row and user_row[4]) else ""
 weekly_goal = user_row[5] if (user_row and user_row[5]) else 25.0
 shoe_name = user_row[6] if (user_row and user_row[6]) else "Daily Trainers"
 shoe_miles = user_row[7] if (user_row and user_row[7] is not None) else 0.0
+team_name = user_row[8] if (user_row and user_row[8]) else ""
 
 total_miles = runs_df["miles"].sum() if not runs_df.empty else 0.0
 total_minutes = runs_df["minutes"].sum() if not runs_df.empty else 0.0
@@ -691,6 +758,16 @@ this_week_miles = runs_df[runs_df["week_id"] == current_week_id]["miles"].sum() 
 avg_pace = round(total_minutes / total_miles, 2) if total_miles > 0 else None
 run_dates_list = runs_df["run_date"].tolist() if not runs_df.empty else []
 current_streak = calculate_running_streak(run_dates_list, frozen_dates_csv)
+
+# Personal Records (PRs)
+if not runs_df.empty:
+    valid_runs = runs_df[runs_df["miles"] > 0].copy()
+    valid_runs["pace"] = valid_runs["minutes"] / valid_runs["miles"]
+    fastest_mile_pace = valid_runs["pace"].min()
+    longest_run_mi = valid_runs["miles"].max()
+else:
+    fastest_mile_pace = None
+    longest_run_mi = 0.0
 
 # ---------------------------------------------------------
 # 9. SIDEBAR NAVIGATION
@@ -705,6 +782,8 @@ PAGES = [
 
 with st.sidebar:
     st.header(f"Runner: {saved_full_name}")
+    if team_name:
+        st.caption(f"🏫 Crew: **{team_name}**")
     nav_choice = st.radio(
         "Navigate",
         PAGES,
@@ -730,10 +809,14 @@ with st.sidebar:
 page = st.session_state.active_page
 
 # ==============================================================================
-# PAGE 1: FRONT PAGE (BIG "RUNNING RIVALS" + WIDGETS + RACE PREDICTOR)
+# PAGE 1: FRONT PAGE (BIG "RUNNING RIVALS" + WIDGETS + PR TROPHY CASE + PREDICTOR)
 # ==============================================================================
 if page == "🏠 Front Page":
     st.markdown('<div class="big-main-title">RUNNING RIVALS</div>', unsafe_allow_html=True)
+
+    if not nudges_df.empty:
+        latest_n = nudges_df.iloc[0]
+        st.info(f"📣 **Rival Nudge from {latest_n['sender_name']}** ({latest_n['sent_at']}): {latest_n['message']}")
 
     w1, w2, w3 = st.columns(3)
 
@@ -776,26 +859,34 @@ if page == "🏠 Front Page":
 
     st.divider()
 
+    # Personal Records (PR) Trophy Case
+    st.subheader("🏆 Personal Records (PR) Trophy Case")
+    pr1, pr2, pr3 = st.columns(3)
+    pr1.metric("🥇 Fastest Single-Run Pace", f"{fastest_mile_pace:.2f} min/mi" if fastest_mile_pace else "--")
+    pr2.metric("🥈 Longest Single Run", f"{longest_run_mi:.1f} miles" if longest_run_mi > 0 else "--")
+    pr3.metric("🥉 Lifetime Distance", f"{total_miles:.1f} miles")
+
     # Weekly Mileage Goal Progress Bar
     st.subheader(f"📈 This Week's Mileage Goal ({current_week_id}): {this_week_miles:.1f} / {weekly_goal:.1f} mi")
     pct = min(1.0, float(this_week_miles) / float(weekly_goal)) if weekly_goal > 0 else 0.0
     st.progress(pct)
 
-    with st.expander("⚙️ Update Weekly Mileage Goal & Running Shoes"):
-        g1, g2, g3 = st.columns([1, 2, 1])
+    with st.expander("⚙️ Update Weekly Goal, Team Crew & Running Shoes"):
+        g1, g2, g3, g4 = st.columns([1, 1.5, 1.5, 1])
         new_goal = g1.number_input("Weekly Goal (mi)", min_value=1.0, max_value=200.0, value=float(weekly_goal), step=1.0)
-        new_shoe = g2.text_input("Active Shoe Model", value=shoe_name)
-        reset_shoe = g3.checkbox("Reset Shoe Miles to 0 (New Pair)")
-        if st.button("Save Gear & Goal Settings"):
+        new_team = g2.text_input("Team / Club Crew", value=team_name, placeholder="e.g., Ramona XC")
+        new_shoe = g3.text_input("Active Shoe Model", value=shoe_name)
+        reset_shoe = g4.checkbox("Reset Shoe Miles to 0")
+        if st.button("Save Gear, Team & Goal Settings"):
             conn = get_db()
             updated_shoe_mi = 0.0 if reset_shoe else shoe_miles
             conn.execute(
-                "UPDATE users SET weekly_goal = ?, shoe_name = ?, shoe_miles = ? WHERE username = ?",
-                (new_goal, new_shoe.strip() or "Daily Trainers", updated_shoe_mi, user)
+                "UPDATE users SET weekly_goal = ?, team_name = ?, shoe_name = ?, shoe_miles = ? WHERE username = ?",
+                (new_goal, new_team.strip(), new_shoe.strip() or "Daily Trainers", updated_shoe_mi, user)
             )
             conn.commit()
             conn.close()
-            st.success("Updated weekly goal and shoe tracker!")
+            st.success("Updated weekly goal, team crew, and shoe tracker!")
             st.rerun()
 
     if shoe_miles >= 350:
@@ -823,7 +914,7 @@ if page == "🏠 Front Page":
     """, unsafe_allow_html=True)
 
 # ==============================================================================
-# PAGE 2: FIND A RIVAL (CHOOSE MANUALLY OR LET AI PICK CLOSE TIME RIVAL)
+# PAGE 2: FIND A RIVAL (CHOOSE MANUALLY, AI MATCHMAKER, & RIVAL NUDGES)
 # ==============================================================================
 elif page == "⚔️ Find a Rival":
     st.title("⚔️ Find a Rival")
@@ -883,6 +974,28 @@ elif page == "⚔️ Find a Rival":
         </div>
         """, unsafe_allow_html=True)
 
+        # Send Competitive Nudge to Rival
+        if r_info["Source"] == "RunningRivals Member":
+            n1, n2 = st.columns([3, 1])
+            nudge_msg = n1.selectbox(
+                "Send a Competitive Nudge:",
+                [
+                    "Just logged a run — your move! 🔥",
+                    "Coming for your 5K time this week ⚔️",
+                    "Don't let your running streak break today! 🏃",
+                    "See you on top of the weekly mileage board 🏆"
+                ]
+            )
+            if n2.button("📣 Send Nudge", use_container_width=True):
+                conn = get_db()
+                conn.execute(
+                    "INSERT INTO rival_nudges (sender_name, recipient_name, message, sent_at) VALUES (?, ?, ?, ?)",
+                    (saved_full_name, r_info["Rival Name"], nudge_msg, today_str)
+                )
+                conn.commit()
+                conn.close()
+                st.success(f"Sent nudge to {r_info['Rival Name']}!")
+
         m1, m2, m3 = st.columns(3)
         r_pace = r_info["Pace (min/mi)"]
         if avg_pace is not None:
@@ -913,7 +1026,7 @@ elif page == "⚔️ Find a Rival":
         st.dataframe(rivals_df[["Rival Name", "Source", "Event / Activity", "Pace (min/mi)", "5K Est. Time"]], use_container_width=True, hide_index=True)
 
 # ==============================================================================
-# PAGE 3: LOG A RUN & TRAINING WEEKS LEADERBOARD
+# PAGE 3: LOG A RUN & TRAINING WEEKS LEADERBOARD (WITH TEAM FILTER & CHART)
 # ==============================================================================
 elif page == "📝 Log a Run & Training Weeks":
     st.title("📝 Log a Run & Training Weeks Leaderboard")
@@ -945,13 +1058,20 @@ elif page == "📝 Log a Run & Training Weeks":
     st.divider()
     st.subheader("🏆 Training Weeks Leaderboard (Total Weeks, Minutes & Miles)")
     conn = get_db()
-    all_users_df = pd.read_sql_query("SELECT username, full_name FROM users", conn)
+    all_users_df = pd.read_sql_query("SELECT username, full_name, team_name FROM users", conn)
     all_runs_df = pd.read_sql_query("SELECT username, run_date, miles, minutes, run_type, race_name, week_id FROM runs", conn)
     conn.close()
+
+    filter_crew = False
+    if team_name:
+        filter_crew = st.checkbox(f"🏫 Show only my Team Crew ({team_name})")
 
     lb_rows = []
     for _, u_r in all_users_df.iterrows():
         uname = u_r["username"]
+        u_team = u_r["team_name"] if u_r.get("team_name") else "Independent"
+        if filter_crew and u_team.lower() != team_name.lower():
+            continue
         dname = u_r["full_name"] if u_r["full_name"] else uname
         u_runs = all_runs_df[all_runs_df["username"] == uname]
         wks = u_runs["week_id"].nunique() if not u_runs.empty else 0
@@ -959,20 +1079,22 @@ elif page == "📝 Log a Run & Training Weeks":
         mls = round(u_runs["miles"].sum(), 2) if not u_runs.empty else 0.0
         lb_rows.append({
             "Runner": f"{dname} (You)" if uname == user else dname,
+            "Team Crew": u_team,
             "Weeks Trained": wks,
             "Total Minutes Run": mins,
             "Total Miles Run": mls
         })
 
-    train_lb = pd.DataFrame(lb_rows).sort_values(
-        by=["Weeks Trained", "Total Miles Run", "Total Minutes Run"],
-        ascending=[False, False, False]
-    ).reset_index(drop=True)
-    train_lb.index += 1
-    train_lb.index.name = "Rank"
-    st.dataframe(train_lb, use_container_width=True)
+    if lb_rows:
+        train_lb = pd.DataFrame(lb_rows).sort_values(
+            by=["Weeks Trained", "Total Miles Run", "Total Minutes Run"],
+            ascending=[False, False, False]
+        ).reset_index(drop=True)
+        train_lb.index += 1
+        train_lb.index.name = "Rank"
+        st.dataframe(train_lb, use_container_width=True)
 
-    st.subheader("Your Weekly Training Breakdown & Prior Runs")
+    st.subheader("📊 Weekly Mileage Chart & Training Breakdown")
     if runs_df.empty:
         st.info("No runs logged yet. Log your first run above to start your training weeks and running streak!")
     else:
@@ -980,9 +1102,13 @@ elif page == "📝 Log a Run & Training Weeks":
             Runs=("id", "count"),
             Minutes=("minutes", "sum"),
             Miles=("miles", "sum")
-        ).sort_values("week_id", ascending=False)
-        weekly_summary.columns = ["Training Week", "Runs Logged", "Total Minutes", "Total Miles"]
-        st.dataframe(weekly_summary, use_container_width=True, hide_index=True)
+        ).sort_values("week_id", ascending=True)
+
+        st.bar_chart(weekly_summary.set_index("week_id")["Miles"])
+
+        display_weekly = weekly_summary.sort_values("week_id", ascending=False).copy()
+        display_weekly.columns = ["Training Week", "Runs Logged", "Total Minutes", "Total Miles"]
+        st.dataframe(display_weekly, use_container_width=True, hide_index=True)
 
 # ==============================================================================
 # PAGE 4: 2026 ATHLETIC.NET RACES LEADERBOARD
