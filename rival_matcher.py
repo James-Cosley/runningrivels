@@ -78,11 +78,28 @@ CITY_TO_SECTION: dict[str, tuple[str, str, str]] = {
 
 EVENT_ALIASES: dict[str, list[str]] = {
     "100m": ["100m", "100 meters"],
+    "200m": ["200m", "200 meters"],
     "400m": ["400m", "400 meters"],
     "800m": ["800m", "800 meters"],
+    "1200m": ["1200m", "1200 meters"],
     "1600m": ["1600m", "1600 meters", "1 mile", "mile"],
-    "3200m": ["3200m", "3200 meters", "2 mile", "2 miles"],
-    "5K": ["5000m", "5,000m", "5k", "3 miles", "3 mile"],
+    "3 Mile": ["3 miles", "3 mile", "4828m"],
+    "5K": ["5000m", "5,000m", "5k"],
+    "Half Marathon": ["half marathon", "13.1 miles", "21097m"],
+    "Marathon": ["marathon", "26.2 miles", "42195m"],
+}
+
+EVENT_TO_DB_COL: dict[str, str] = {
+    "100m": "pr_100",
+    "200m": "pr_200",
+    "400m": "pr_400",
+    "800m": "pr_800",
+    "1200m": "pr_1200",
+    "1600m": "pr_1600",
+    "3 Mile": "pr_3mi",
+    "5K": "pr_5k",
+    "Half Marathon": "pr_half",
+    "Marathon": "pr_marathon",
 }
 
 
@@ -155,8 +172,9 @@ def search_athletic_net_section_rivals(
     user_pr_str: str,
     gender: str = "M",
     season_year: int = 2026,
-    max_diff_seconds: float = 18.0,
+    max_diff_seconds: float = 25.0,
     limit: int = 3,
+    custom_event_label: str = "",
 ) -> list[dict]:
     """Return up to 3 real Athletic.net athletes in the user's section with close PRs."""
     user_secs = _parse_sec(user_pr_str)
@@ -171,8 +189,9 @@ def search_athletic_net_section_rivals(
     if not team_ids:
         return []
 
-    allowed_events = set(EVENT_ALIASES.get(event_short, [event_short.lower()]))
-    sports = ["xc", "tf"] if event_short == "5K" else ["tf", "xc"]
+    lookup_key = custom_event_label.strip() if event_short == "Custom" and custom_event_label.strip() else event_short
+    allowed_events = set(EVENT_ALIASES.get(lookup_key, [lookup_key.lower()]))
+    sports = ["xc", "tf"] if lookup_key in ("5K", "3 Mile") else ["tf", "xc"]
     seen_ids: set[str] = set()
     matches: list[dict] = []
 
@@ -201,9 +220,9 @@ def search_athletic_net_section_rivals(
 
                     school = entry.get("SchoolName", "Section High School")
                     sport_slug = "cross-country" if sport == "xc" else "track-and-field"
-                    prs_dict = {"100m": "", "400m": "", "1600m": "", "3200m": "", "5K": ""}
-                    if event_short in prs_dict:
-                        prs_dict[event_short] = mark_str
+                    prs_dict = {k: "" for k in EVENT_TO_DB_COL}
+                    if lookup_key in prs_dict:
+                        prs_dict[lookup_key] = mark_str
 
                     matches.append(
                         {
@@ -211,7 +230,7 @@ def search_athletic_net_section_rivals(
                             "team": f"{school} • {section_name}",
                             "school": school,
                             "section": section_name,
-                            "event": entry.get("EventName", event_short),
+                            "event": entry.get("EventName", lookup_key),
                             "time": mark_str,
                             "seconds": mark_secs,
                             "diff": diff,
@@ -221,8 +240,8 @@ def search_athletic_net_section_rivals(
                             "week_miles": round(random.Random(full_name).uniform(18.0, 34.0), 1),
                             "total_miles": round(random.Random(aid).uniform(110.0, 290.0), 1),
                             "reason": (
-                                f"Real Athletic.net athlete in **{section_name}** ({school}): "
-                                f"ran `{mark_str}` in the **{event_short}** (only **{diff:.2f}s** from your `{user_pr_str}`)."
+                                f"Verified Athletic.net athlete in **{section_name}** ({school}): "
+                                f"ran `{mark_str}` in **{entry.get('EventName', lookup_key)}** ({diff:.2f}s differential)."
                             ),
                         }
                     )
@@ -240,22 +259,27 @@ def persist_real_athletic_net_rival(conn, cur, rival_payload: dict, hash_pw_fn, 
     cur.execute("SELECT username FROM users WHERE username = ?", (r_user,))
     if not cur.fetchone():
         cur.execute(
-            "INSERT INTO users (username, password_hash, team, pr_100, pr_400, pr_1600, pr_3200, pr_5k, weekly_goal, is_ai_rival) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            "INSERT INTO users (username, password_hash, team, pr_100, pr_200, pr_400, pr_800, pr_1200, pr_1600, pr_3mi, pr_5k, pr_half, pr_marathon, weekly_goal, is_ai_rival) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
             (
                 r_user,
                 hash_pw_fn(f"athletic-net-{rival_payload.get('athlete_id', r_user)}"),
                 r_team,
                 prs.get("100m", ""),
+                prs.get("200m", ""),
                 prs.get("400m", ""),
+                prs.get("800m", ""),
+                prs.get("1200m", ""),
                 prs.get("1600m", ""),
-                prs.get("3200m", ""),
+                prs.get("3 Mile", ""),
                 prs.get("5K", ""),
+                prs.get("Half Marathon", ""),
+                prs.get("Marathon", ""),
                 rival_payload.get("week_miles", 25.0),
             ),
         )
     else:
-        for col, ev_key in [("pr_100", "100m"), ("pr_400", "400m"), ("pr_1600", "1600m"), ("pr_3200", "3200m"), ("pr_5k", "5K")]:
+        for ev_key, col in EVENT_TO_DB_COL.items():
             if prs.get(ev_key):
                 cur.execute(
                     f"UPDATE users SET {col} = ?, team = ?, is_ai_rival = 0 WHERE username = ?",
