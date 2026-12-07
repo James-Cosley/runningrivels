@@ -13,7 +13,45 @@ import libsql_experimental as libsql
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
+import pathlib
+import streamlit as st
 
+def _patch_streamlit_index_html():
+    try:
+        idx = pathlib.Path(st.__file__).parent / "static" / "index.html"
+        html = idx.read_text(encoding="utf-8")
+        if "<title>Streamlit</title>" in html:
+            html = html.replace(
+                "<title>Streamlit</title>",
+                "<title>Running Rivals | Find Your Rival &amp; Free Running Tracker</title>",
+            )
+            seo_head = (
+                '<meta name="description" content="Running Rivals: Find your running rival with AI, '
+                'track daily mileage, challenge runners across schools, and convert any Athletic.net race." />\n'
+                '<link rel="canonical" href="https://www.runningrivels.com/" />\n'
+                "</head>"
+            )
+            html = html.replace("</head>", seo_head)
+
+            old_noscript = (
+                "Reading this without a browser? A Streamlit app can also offer its\n"
+                "        contents and interactions as JSON over HTTP, the recommended way for AI\n"
+                "        agents and other programs to use it without a browser. This page is an\n"
+                "        empty shell until JavaScript renders the app's content into it."
+            )
+            new_noscript = (
+                "Running Rivals is a free running tracker and cross-team rivalry platform. "
+                "Find your closest running rival by race PRs, log daily mileage, compare 100m to 5K times, "
+                "and convert any Athletic.net cross country or track race."
+            )
+            if old_noscript in html:
+                html = html.replace(old_noscript, new_noscript)
+
+            idx.write_text(html, encoding="utf-8")
+    except Exception:
+        pass
+
+_patch_streamlit_index_html()
 try:
     from PIL import Image, ImageDraw, ImageFont
     HAS_PIL = True
