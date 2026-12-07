@@ -3,7 +3,6 @@ import re
 import requests
 import streamlit as st
 
-# Maps cities to (Display Section Name, State Code, List of High School Search Seeds in that Section)
 CITY_TO_SECTION: dict[str, tuple[str, str, list[str]]] = {
     # CIF San Diego Section (CA)
     "ramona": ("CIF San Diego Section", "CA", ["Ramona High School", "Poway High School", "Rancho Bernardo", "San Marcos", "Del Norte", "Mt Carmel", "Escondido", "Westview", "Scripps Ranch", "Torrey Pines"]),
@@ -77,6 +76,20 @@ CITY_TO_SECTION: dict[str, tuple[str, str, list[str]]] = {
     "miami": ("FHSAA (Florida)", "FL", ["Belen Jesuit", "Columbus Miami", "Ransom Everglades", "Palmer Trinity", "Doral Academy"]),
 }
 
+# Broad fallback pool when city is unknown or yields zero in-section matches
+FALLBACK_NATIONAL_SCHOOLS: list[str] = [
+    "Poway High School",
+    "Great Oak",
+    "Newbury Park",
+    "Jesuit",
+    "Buchanan",
+    "Southlake Carroll",
+    "Niwot",
+    "Bellarmine",
+    "Mira Costa",
+    "Torrey Pines",
+]
+
 EVENT_ALIASES: dict[str, list[str]] = {
     "100m": ["100m", "100 meters", "100 meter"],
     "200m": ["200m", "200 meters", "200 meter"],
@@ -127,8 +140,10 @@ def resolve_section_from_city(city_input: str) -> tuple[str, list[str]]:
     if key in CITY_TO_SECTION:
         sec_name, _, seed_schools = CITY_TO_SECTION[key]
         return sec_name, seed_schools
+    if not key:
+        return "Open / National Pool", FALLBACK_NATIONAL_SCHOOLS
     clean = city_input.strip().title()
-    return f"{clean} Section", [f"{clean} High School", clean]
+    return f"{clean} Area", [f"{clean} High School", clean]
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -167,60 +182,19 @@ def _fetch_team_bests(team_id: int, season_year: int, sport: str) -> list[dict]:
         return []
 
 
-def _adaptive_tolerance_seconds(event_key: str, user_secs: float) -> float:
-    if event_key in ("100m", "200m"):
-        return 1.5
-    if event_key == "400m":
-        return 5.0
-    if event_key in ("800m", "1200m"):
-        return 12.0
-    if event_key == "1600m":
-        return 25.0
-    if event_key in ("3 Mile", "5K"):
-        return 60.0
-    return max(25.0, user_secs * 0.08)
-
-
-def search_athletic_net_section_rivals(
-    user_city: str,
-    event_short: str,
-    user_pr_str: str,
-    gender: str = "M",
-    season_year: int = 2026,
-    max_diff_seconds: float | None = None,
-    limit: int = 3,
-    custom_event_label: str = "",
+def _collect_matches_from_teams(
+    team_ids: list[int],
+    scope_label: str,
+    lookup_key: str,
+    allowed_events: set[str],
+    sports: list[str],
+    user_secs: float,
+    gender: str,
+    season_year: int,
+    seen_ids: set[str],
+    is_fallback: bool = False,
 ) -> list[dict]:
-    """Return up to 3 real Athletic.net athletes in the user's section with close PRs."""
-    user_secs = _parse_sec(user_pr_str)
-    if user_secs is None:
-        return []
-
-    section_name, seed_schools = resolve_section_from_city(user_city)
-    team_ids: list[int] = []
-    for school_q in seed_schools[:10]:
-        for tid in _fetch_team_ids_for_query(school_q):
-            if tid not in team_ids:
-                team_ids.append(tid)
-        if len(team_ids) >= 14:
-            break
-
-    if not team_ids:
-        return []
-
-    lookup_key = (
-        custom_event_label.strip()
-        if event_short == "Custom" and custom_event_label.strip()
-        else event_short
-    )
-    allowed_events = set(EVENT_ALIASES.get(lookup_key, [lookup_key.lower()]))
-    sports = ["xc", "tf"] if lookup_key in ("5K", "3 Mile") else ["tf", "xc"]
-    tolerance = max_diff_seconds if max_diff_seconds is not None else _adaptive_tolerance_seconds(lookup_key, user_secs)
-
-    seen_ids: set[str] = set()
-    matches: list[dict] = []
-
-    # Check current season first, then prior completed season
+    found: list[dict] = []
     for yr in (season_year, season_year - 1):
         for tid in team_ids:
             for sport in sports:
@@ -239,49 +213,220 @@ def search_athletic_net_section_rivals(
                         continue
 
                     diff = abs(mark_secs - user_secs)
-                    if diff <= tolerance:
-                        aid = str(entry.get("AthleteID", ""))
-                        full_name = f"{entry.get('FirstName', '')} {entry.get('LastName', '')}".strip()
-                        if not full_name or aid in seen_ids:
-                            continue
-                        seen_ids.add(aid)
+                    aid = str(entry.get("AthleteID", ""))
+                    full_name = f"{entry.get('FirstName', '')} {entry.get('LastName', '')}".strip()
+                    if not full_name or aid in seen_ids:
+                        continue
+                    seen_ids.add(aid)
 
-                        school = entry.get("SchoolName", "Section High School")
-                        sport_slug = "cross-country" if sport == "xc" else "track-and-field"
-                        prs_dict = {k: "" for k in EVENT_TO_DB_COL}
-                        if lookup_key in prs_dict:
-                            prs_dict[lookup_key] = mark_str
+                    school = entry.get("SchoolName", "Athletic.net Program")
+                    sport_slug = "cross-country" if sport == "xc" else "track-and-field"
+                    prs_dict = {k: "" for k in EVENT_TO_DB_COL}
+                    if lookup_key in prs_dict:
+                        prs_dict[lookup_key] = mark_str
 
-                        matches.append(
-                            {
-                                "username": full_name,
-                                "team": f"{school} • {section_name}",
-                                "school": school,
-                                "section": section_name,
-                                "event": entry.get("EventName", lookup_key),
-                                "time": mark_str,
-                                "seconds": mark_secs,
-                                "diff": diff,
-                                "athlete_id": aid,
-                                "profile_url": f"https://www.athletic.net/athlete/{aid}/{sport_slug}/",
-                                "prs": prs_dict,
-                                "week_miles": round(random.Random(full_name).uniform(18.0, 34.0), 1),
-                                "total_miles": round(random.Random(aid).uniform(110.0, 290.0), 1),
-                                "reason": (
-                                    f"Verified Athletic.net athlete in **{section_name}** ({school}): "
-                                    f"ran `{mark_str}` in **{entry.get('EventName', lookup_key)}** ({yr} season, {diff:.2f}s differential)."
-                                ),
-                            }
-                        )
-        if len(matches) >= limit:
+                    match_badge = "Closest Time Match (Outside City)" if is_fallback else scope_label
+                    found.append(
+                        {
+                            "username": full_name,
+                            "team": f"{school} • {match_badge}",
+                            "school": school,
+                            "section": match_badge,
+                            "event": entry.get("EventName", lookup_key),
+                            "time": mark_str,
+                            "seconds": mark_secs,
+                            "diff": diff,
+                            "athlete_id": aid,
+                            "profile_url": f"https://www.athletic.net/athlete/{aid}/{sport_slug}/",
+                            "prs": prs_dict,
+                            "week_miles": round(random.Random(full_name).uniform(18.0, 34.0), 1),
+                            "total_miles": round(random.Random(aid).uniform(110.0, 290.0), 1),
+                            "is_fallback": is_fallback,
+                            "reason": (
+                                f"{'Closest verified time match (no local city match found)' if is_fallback else f'Verified athlete in **{scope_label}**'} "
+                                f"({school}): ran `{mark_str}` in **{entry.get('EventName', lookup_key)}** ({yr} season, `{diff:.2f}s` differential)."
+                            ),
+                        }
+                    )
+        if len(found) >= 6:
+            break
+    return found
+
+
+def search_athletic_net_section_rivals(
+    user_city: str,
+    event_short: str,
+    user_pr_str: str,
+    gender: str = "M",
+    season_year: int = 2026,
+    limit: int = 3,
+    custom_event_label: str = "",
+) -> list[dict]:
+    """Match in user's city/section first; if unknown city or no local match, return closest time overall."""
+    user_secs = _parse_sec(user_pr_str)
+    if user_secs is None:
+        return []
+
+    lookup_key = (
+        custom_event_label.strip()
+        if event_short == "Custom" and custom_event_label.strip()
+        else event_short
+    )
+    allowed_events = set(EVENT_ALIASES.get(lookup_key, [lookup_key.lower()]))
+    sports = ["xc", "tf"] if lookup_key in ("5K", "3 Mile") else ["tf", "xc"]
+
+    seen_ids: set[str] = set()
+    local_matches: list[dict] = []
+
+    # 1. Try local city / section first if provided
+    if user_city.strip():
+        section_name, seed_schools = resolve_section_from_city(user_city)
+        local_team_ids: list[int] = []
+        for school_q in seed_schools[:10]:
+            for tid in _fetch_team_ids_for_query(school_q):
+                if tid not in local_team_ids:
+                    local_team_ids.append(tid)
+            if len(local_team_ids) >= 12:
+                break
+
+        if local_team_ids:
+            local_matches = _collect_matches_from_teams(
+                team_ids=local_team_ids,
+                scope_label=section_name,
+                lookup_key=lookup_key,
+                allowed_events=allowed_events,
+                sports=sports,
+                user_secs=user_secs,
+                gender=gender,
+                season_year=season_year,
+                seen_ids=seen_ids,
+                is_fallback=False,
+            )
+
+    local_matches.sort(key=lambda m: m["diff"])
+    if len(local_matches) >= limit:
+        return local_matches[:limit]
+
+    # 2. Fallback: unknown city or fewer than `limit` local matches -> match by closest time overall
+    fallback_team_ids: list[int] = []
+    for fb_school in FALLBACK_NATIONAL_SCHOOLS:
+        for tid in _fetch_team_ids_for_query(fb_school):
+            if tid not in fallback_team_ids:
+                fallback_team_ids.append(tid)
+        if len(fallback_team_ids) >= 10:
             break
 
-    matches.sort(key=lambda m: m["diff"])
-    return matches[:limit]
+    fallback_matches = _collect_matches_from_teams(
+        team_ids=fallback_team_ids,
+        scope_label="Closest Time Match",
+        lookup_key=lookup_key,
+        allowed_events=allowed_events,
+        sports=sports,
+        user_secs=user_secs,
+        gender=gender,
+        season_year=season_year,
+        seen_ids=seen_ids,
+        is_fallback=True,
+    )
+    fallback_matches.sort(key=lambda m: m["diff"])
+
+    combined = local_matches + fallback_matches
+    return combined[:limit]
+
+
+def search_athletic_net_by_name_or_school(
+    query_text: str,
+    gender: str = "M",
+    season_year: int = 2026,
+    limit: int = 8,
+) -> list[dict]:
+    """Allow athletes to manually search and choose any specific runner or school."""
+    q = query_text.strip()
+    if not q:
+        return []
+
+    headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+    results: list[dict] = []
+    seen_ids: set[str] = set()
+
+    # Search both athletes and teams matching query_text
+    team_ids = _fetch_team_ids_for_query(q)
+    try:
+        resp = requests.get(
+            "https://www.athletic.net/api/v1/AutoComplete/search",
+            params={"q": q, "fq": "t:a"},
+            headers=headers,
+            timeout=6,
+        )
+        if resp.ok:
+            for doc in resp.json().get("response", {}).get("docs", [])[:limit]:
+                aid = str(doc.get("id_l", ""))
+                name = str(doc.get("title", "")).strip()
+                sub = str(doc.get("subTitle", "Athletic.net Athlete")).strip()
+                if name and aid and aid not in seen_ids:
+                    seen_ids.add(aid)
+                    results.append(
+                        {
+                            "username": name,
+                            "team": sub,
+                            "school": sub,
+                            "section": "Manual Selection",
+                            "event": "Profile",
+                            "time": "Verified",
+                            "seconds": 0.0,
+                            "diff": 0.0,
+                            "athlete_id": aid,
+                            "profile_url": f"https://www.athletic.net/athlete/{aid}/track-and-field/",
+                            "prs": {k: "" for k in EVENT_TO_DB_COL},
+                            "week_miles": round(random.Random(name).uniform(18.0, 34.0), 1),
+                            "total_miles": round(random.Random(aid).uniform(110.0, 290.0), 1),
+                            "reason": f"Selected directly from Athletic.net directory ({sub}).",
+                        }
+                    )
+    except Exception:
+        pass
+
+    # Also pull top marks from any matching school team
+    for tid in team_ids[:3]:
+        for sport in ("tf", "xc"):
+            for entry in _fetch_team_bests(tid, season_year, sport):
+                if str(entry.get("Gender", "")).strip().upper() != gender.upper():
+                    continue
+                aid = str(entry.get("AthleteID", ""))
+                full_name = f"{entry.get('FirstName', '')} {entry.get('LastName', '')}".strip()
+                if not full_name or aid in seen_ids:
+                    continue
+                seen_ids.add(aid)
+                school = entry.get("SchoolName", q.title())
+                ev_name = entry.get("EventName", "")
+                mark_str = str(entry.get("Result", "")).strip()
+                sport_slug = "cross-country" if sport == "xc" else "track-and-field"
+                results.append(
+                    {
+                        "username": full_name,
+                        "team": school,
+                        "school": school,
+                        "section": "Manual Selection",
+                        "event": ev_name,
+                        "time": mark_str,
+                        "seconds": _parse_sec(mark_str) or 0.0,
+                        "diff": 0.0,
+                        "athlete_id": aid,
+                        "profile_url": f"https://www.athletic.net/athlete/{aid}/{sport_slug}/",
+                        "prs": {k: "" for k in EVENT_TO_DB_COL},
+                        "week_miles": round(random.Random(full_name).uniform(18.0, 34.0), 1),
+                        "total_miles": round(random.Random(aid).uniform(110.0, 290.0), 1),
+                        "reason": f"Selected from {school} roster ({ev_name}: `{mark_str}`).",
+                    }
+                )
+                if len(results) >= limit:
+                    return results[:limit]
+
+    return results[:limit]
 
 
 def persist_real_athletic_net_rival(conn, cur, rival_payload: dict, hash_pw_fn, safe_sync_fn) -> str:
-    """Save the matched real Athletic.net athlete into `users` (`is_ai_rival = 0`)."""
+    """Save the selected or matched Athletic.net athlete into `users` (`is_ai_rival = 0`)."""
     r_user = rival_payload["username"]
     r_team = rival_payload["team"]
     prs = rival_payload.get("prs", {})
