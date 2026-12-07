@@ -25,13 +25,21 @@ st.set_page_config(
 # ---------------------------------------------------------
 # Database & Schema Migration Helpers
 # ---------------------------------------------------------
+def safe_sync(conn):
+    if hasattr(conn, "sync"):
+        try:
+            conn.sync()
+        except ValueError:
+            pass
+
+
 def get_db(sync_first: bool = False):
-    url = os.environ.get("TURSO_DATABASE_URL", "")
-    token = os.environ.get("TURSO_AUTH_TOKEN", "")
+    url = os.environ.get("TURSO_DATABASE_URL", "").strip()
+    token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
     if url and token:
         conn = libsql.connect("runningrivels.db", sync_url=url, auth_token=token)
-        if sync_first and hasattr(conn, "sync"):
-            conn.sync()
+        if sync_first:
+            safe_sync(conn)
         return conn
     return libsql.connect("runningrivels.db")
 
@@ -124,8 +132,7 @@ def init_db():
             pass
 
     conn.commit()
-    if hasattr(conn, "sync"):
-        conn.sync()
+    safe_sync(conn)
     return True
 
 
@@ -828,8 +835,7 @@ if not st.session_state["user"]:
                                 (new_u.strip(), hash_password(new_p), new_team.strip()),
                             )
                             conn.commit()
-                            if hasattr(conn, "sync"):
-                                conn.sync()
+                            safe_sync(conn)
                             st.session_state["user"] = new_u.strip()
                             st.rerun()
 
@@ -1086,8 +1092,7 @@ with tab_log:
                     ),
                 )
                 conn.commit()
-                if hasattr(conn, "sync"):
-                    conn.sync()
+                safe_sync(conn)
                 st.success("Run saved to your streak!")
                 st.rerun()
 
@@ -1119,8 +1124,7 @@ with tab_log:
                 cur.execute("DELETE FROM runs WHERE id = ? AND username = ?", (del_choices[chosen_del], username))
                 cur.execute("DELETE FROM kudos WHERE run_id = ?", (del_choices[chosen_del],))
                 conn.commit()
-                if hasattr(conn, "sync"):
-                    conn.sync()
+                safe_sync(conn)
                 st.success("Run removed.")
                 st.rerun()
 
@@ -1166,8 +1170,7 @@ with tab_feed:
                     try:
                         cur.execute("INSERT INTO kudos (run_id, giver) VALUES (?, ?)", (r_id, username))
                         conn.commit()
-                        if hasattr(conn, "sync"):
-                            conn.sync()
+                        safe_sync(conn)
                         st.rerun()
                     except Exception:
                         st.toast("You already gave kudos on this run!")
@@ -1210,8 +1213,7 @@ with tab_board:
                         (user_team, new_cg_title.strip(), float(new_cg_target)),
                     )
                     conn.commit()
-                    if hasattr(conn, "sync"):
-                        conn.sync()
+                    safe_sync(conn)
                     st.success("Crew challenge updated!")
                     st.rerun()
         st.divider()
@@ -1306,8 +1308,7 @@ with tab_rival:
         if st.button("Lock In Rival"):
             cur.execute("UPDATE users SET rival = ? WHERE username = ?", (chosen_rival, username))
             conn.commit()
-            if hasattr(conn, "sync"):
-                conn.sync()
+            safe_sync(conn)
             st.success(f"Locked in {chosen_rival} as your rival!")
             st.rerun()
 
@@ -1347,8 +1348,7 @@ with tab_rival:
                     (username, chosen_rival, nudge_msg.strip(), datetime.now().strftime("%Y-%m-%d %H:%M")),
                 )
                 conn.commit()
-                if hasattr(conn, "sync"):
-                    conn.sync()
+                safe_sync(conn)
                 st.success(f"Nudge sent to {chosen_rival}!")
     else:
         st.info("Invite a teammate to create an account so you can lock them in as your rival.")
@@ -1393,8 +1393,7 @@ with tab_gear:
                     (t_in.strip(), float(wg_in), gr_name.strip(), str(gr_date), p16.strip(), p32.strip(), p5k.strip(), username),
                 )
                 conn.commit()
-                if hasattr(conn, "sync"):
-                    conn.sync()
+                safe_sync(conn)
                 st.success("Profile, PRs, and Taper Plan updated!")
                 st.rerun()
 
@@ -1428,8 +1427,7 @@ with tab_gear:
                         (username, s_name.strip(), float(s_init)),
                     )
                     conn.commit()
-                    if hasattr(conn, "sync"):
-                        conn.sync()
+                    safe_sync(conn)
                     st.success(f"Added {s_name.strip()}!")
                     st.rerun()
 
