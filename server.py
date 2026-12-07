@@ -1,7 +1,11 @@
+import hashlib
+import json
 import os
 import socket
 import subprocess
 import time
+from datetime import datetime
+import libsql_experimental as libsql
 import requests
 import tornado.httpclient
 import tornado.ioloop
@@ -10,6 +14,21 @@ import tornado.websocket
 
 ADS_TXT = "google.com, pub-8959255234600715, DIRECT, f08c47fec0942fa0\n"
 ST_PORT = 8502
+
+
+def get_db():
+    url = os.environ.get("TURSO_DATABASE_URL", "")
+    token = os.environ.get("TURSO_AUTH_TOKEN", "")
+    if url and token:
+        return libsql.connect("runningrivels.db", sync_url=url, auth_token=token)
+    return libsql.connect("runningrivels.db")
+
+
+def make_watch_token(username: str) -> str:
+    secret = os.environ.get("TURSO_AUTH_TOKEN", "runningrivels-secret-salt")
+    raw = f"{username.strip().lower()}:{secret}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:24]
+
 
 def wait_for_streamlit(port, timeout=30):
     deadline = time.time() + timeout
@@ -21,16 +40,93 @@ def wait_for_streamlit(port, timeout=30):
             time.sleep(0.5)
     return False
 
+
 class AdsTxtHandler(tornado.web.RequestHandler):
     def get(self):
         self.set_header("Content-Type", "text/plain; charset=utf-8")
         self.write(ADS_TXT)
 
+
+class HealthHandler(tornado.web.RequestHandler):
+    def get(self):
+        self.set_header("Content-Type", "application/json")
+        self.write(json.dumps({"status": "ok", "service": "runningrivels"}))
+
+
+class WatchWebhookHandler(tornado.web.RequestHandler):
+    def check_xsrf_cookie(self):
+        pass
+
+    def post(self):
+        self.set_header("Content-Type", "application/json")
+        username = self.get_argument("user", "").strip()
+        token = self.get_argument("token", "").strip()
+
+        if not username or token != make_watch_token(username):
+            self.set_status(401)
+            self.write(json.dumps({"error": "Invalid user or watch sync token"}))
+            return
+
+        try:
+            payload = json.loads(self.request.body.decode("utf-8") or "{}")
+        except json.JSONDecodeError:
+            self.set_status(400)
+            self.write(json.dumps({"error": "Invalid JSON payload"}))
+            return
+
+        # Support both direct JSON {"miles": 4.2, "minutes": 31.5, "date": "2026-12-06", "notes": "..."}
+        # and Health Auto Export Apple Watch payloads {"data": {"workouts": [...]}}
+        workouts_to_save = []
+
+        if "data" in payload and isinstance(payload["data"], dict) and "workouts" in payload["data"]:
+            for w in payload["data"]["workouts"]:
+                name = str(w.get("name", ""))
+                if "run" not in name.lower():
+                    continue
+                dist_obj = w.get("distance", {})
+                qty = float(dist_obj.get("qty", 0))
+                units = str(dist_obj.get("units", "mi")).lower()
+                miles = round(qty * 0.621371, 2) if "km" in units else round(qty, 2)
+
+                dur_sec = float(w.get("duration", 0))
+                minutes = round(dur_sec / 60.0, 1) if dur_sec > 0 else 0.0
+                start_str = str(w.get("start", ""))[:10] or datetime.now().strftime("%Y-%m-%d")
+                if miles > 0:
+                    workouts_to_save.append((start_str, miles, minutes, f"Apple Watch Auto-Sync: {name}"))
+        else:
+            miles = round(float(payload.get("miles", 0)), 2)
+            minutes = round(float(payload.get("minutes", 0)), 1)
+            run_date = str(payload.get("date", datetime.now().strftime("%Y-%m-%d")))[:10]
+            notes = str(payload.get("notes", "Watch Auto-Sync"))
+            if miles > 0:
+                workouts_to_save.append((run_date, miles, minutes, notes))
+
+        if not workouts_to_save:
+            self.set_status(400)
+            self.write(json.dumps({"error": "No valid running distance found in payload"}))
+            return
+
+        conn = get_db()
+        cur = conn.cursor()
+        for run_date, miles, minutes, notes in workouts_to_save:
+            cur.execute(
+                "INSERT INTO runs (username, run_date, miles, minutes, notes) VALUES (?, ?, ?, ?, ?)",
+                (username, run_date, miles, minutes, notes),
+            )
+        conn.commit()
+        if hasattr(conn, "sync"):
+            conn.sync()
+
+        self.write(json.dumps({"status": "saved", "count": len(workouts_to_save)}))
+
+
 class ProxyHTTPHandler(tornado.web.RequestHandler):
     def get(self):
         self._forward()
+
     def post(self):
         self._forward()
+
     def head(self):
         self._forward()
 
@@ -49,6 +145,7 @@ class ProxyHTTPHandler(tornado.web.RequestHandler):
             if k.lower() not in ("transfer-encoding", "content-encoding", "content-length", "connection"):
                 self.set_header(k, v)
         self.write(resp.content)
+
 
 class ProxyWSHandler(tornado.websocket.WebSocketHandler):
     def check_origin(self, origin):
@@ -75,6 +172,7 @@ class ProxyWSHandler(tornado.websocket.WebSocketHandler):
         if hasattr(self, "upstream") and self.upstream:
             self.upstream.close()
 
+
 if __name__ == "__main__":
     subprocess.Popen([
         "streamlit", "run", "app.py",
@@ -88,6 +186,8 @@ if __name__ == "__main__":
     public_port = int(os.environ.get("PORT", 10000))
     app = tornado.web.Application([
         (r"/ads\.txt", AdsTxtHandler),
+        (r"/health", HealthHandler),
+        (r"/webhook/watch", WatchWebhookHandler),
         (r"/_stcore/stream", ProxyWSHandler),
         (r".*", ProxyHTTPHandler),
     ])
