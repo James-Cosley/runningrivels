@@ -1,13 +1,25 @@
 import os
+import socket
 import subprocess
 import time
 import requests
+import tornado.httpclient
 import tornado.ioloop
 import tornado.web
 import tornado.websocket
 
 ADS_TXT = "google.com, pub-8959255234600715, DIRECT, f08c47fec0942fa0\n"
 ST_PORT = 8502
+
+def wait_for_streamlit(port, timeout=30):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return True
+        except OSError:
+            time.sleep(0.5)
+    return False
 
 class AdsTxtHandler(tornado.web.RequestHandler):
     def get(self):
@@ -72,7 +84,7 @@ if __name__ == "__main__":
         "--server.enableCORS", "false",
         "--server.enableXsrfProtection", "false",
     ])
-    time.sleep(3)
+    wait_for_streamlit(ST_PORT, timeout=30)
     public_port = int(os.environ.get("PORT", 10000))
     app = tornado.web.Application([
         (r"/ads\.txt", AdsTxtHandler),
