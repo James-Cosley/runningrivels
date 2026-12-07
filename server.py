@@ -13,6 +13,23 @@ import tornado.web
 import tornado.websocket
 
 ADS_TXT = "google.com, pub-8959255234600715, DIRECT, f08c47fec0942fa0\n"
+
+ROBOTS_TXT = (
+    "User-agent: *\n"
+    "Allow: /\n"
+    "Sitemap: https://runningrivels.com/sitemap.xml\n"
+)
+
+SITEMAP_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://runningrivels.com/</loc>
+    <changefreq>daily</changefreq>
+    <priority>1.0</priority>
+  </url>
+</urlset>
+"""
+
 ST_PORT = 8502
 
 
@@ -47,6 +64,18 @@ class AdsTxtHandler(tornado.web.RequestHandler):
         self.write(ADS_TXT)
 
 
+class RobotsTxtHandler(tornado.web.RequestHandler):
+    def get(self):
+        self.set_header("Content-Type", "text/plain; charset=utf-8")
+        self.write(ROBOTS_TXT)
+
+
+class SitemapXmlHandler(tornado.web.RequestHandler):
+    def get(self):
+        self.set_header("Content-Type", "application/xml; charset=utf-8")
+        self.write(SITEMAP_XML)
+
+
 class HealthHandler(tornado.web.RequestHandler):
     def get(self):
         self.set_header("Content-Type", "application/json")
@@ -74,8 +103,6 @@ class WatchWebhookHandler(tornado.web.RequestHandler):
             self.write(json.dumps({"error": "Invalid JSON payload"}))
             return
 
-        # Support both direct JSON {"miles": 4.2, "minutes": 31.5, "date": "2026-12-06", "notes": "..."}
-        # and Health Auto Export Apple Watch payloads {"data": {"workouts": [...]}}
         workouts_to_save = []
 
         if "data" in payload and isinstance(payload["data"], dict) and "workouts" in payload["data"]:
@@ -107,17 +134,45 @@ class WatchWebhookHandler(tornado.web.RequestHandler):
             return
 
         conn = get_db()
+        if hasattr(conn, "sync"):
+            conn.sync()
         cur = conn.cursor()
+
+        saved_count = 0
+        skipped_duplicates = 0
+
         for run_date, miles, minutes, notes in workouts_to_save:
+            # Duplicate-run protection: skip if same user, same date, and matching distance/duration already exist
+            cur.execute(
+                """
+                SELECT id FROM runs
+                WHERE username = ?
+                  AND run_date = ?
+                  AND ABS(miles - ?) < 0.05
+                  AND ABS(minutes - ?) < 1.0
+                LIMIT 1
+                """,
+                (username, run_date, miles, minutes),
+            )
+            if cur.fetchone():
+                skipped_duplicates += 1
+                continue
+
             cur.execute(
                 "INSERT INTO runs (username, run_date, miles, minutes, notes) VALUES (?, ?, ?, ?, ?)",
                 (username, run_date, miles, minutes, notes),
             )
+            saved_count += 1
+
         conn.commit()
         if hasattr(conn, "sync"):
             conn.sync()
 
-        self.write(json.dumps({"status": "saved", "count": len(workouts_to_save)}))
+        self.write(json.dumps({
+            "status": "ok",
+            "saved": saved_count,
+            "skipped_duplicates": skipped_duplicates,
+        }))
 
 
 class ProxyHTTPHandler(tornado.web.RequestHandler):
@@ -186,6 +241,8 @@ if __name__ == "__main__":
     public_port = int(os.environ.get("PORT", 10000))
     app = tornado.web.Application([
         (r"/ads\.txt", AdsTxtHandler),
+        (r"/robots\.txt", RobotsTxtHandler),
+        (r"/sitemap\.xml", SitemapXmlHandler),
         (r"/health", HealthHandler),
         (r"/webhook/watch", WatchWebhookHandler),
         (r"/_stcore/stream", ProxyWSHandler),
