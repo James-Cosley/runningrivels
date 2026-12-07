@@ -1,6 +1,6 @@
 streamlit
 pandas
-requests
-libsql-experimental
-tornado
 Pillow
+libsql-experimental
+fastapi
+uvicorn
