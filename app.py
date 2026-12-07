@@ -8,7 +8,22 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 import libsql_experimental as libsql
+import os
+import pathlib
+import streamlit as st
 
+def inject_adsense_into_head():
+    adsense_script = (
+        '<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8959255234600715" '
+        'crossorigin="anonymous"></script>'
+    )
+    index_path = pathlib.Path(st.__file__).parent / "static" / "index.html"
+    html = index_path.read_text(encoding="utf-8")
+    if "ca-pub-8959255234600715" not in html:
+        html = html.replace("<head>", f"<head>\n    {adsense_script}", 1)
+        index_path.write_text(html, encoding="utf-8")
+
+inject_adsense_into_head()
 # ---------------------------------------------------------
 # 1. PAGE CONFIG (MUST BE FIRST STREAMLIT COMMAND)
 # ---------------------------------------------------------
