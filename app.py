@@ -8,7 +8,32 @@ from datetime import datetime, timedelta
 import pandas as pd
 import os
 import libsql_experimental as libsql
+import streamlit as st
+import streamlit.components.v1 as components
 
+st.set_page_config(
+    page_title="RUNNING RIVALS",
+    page_icon="🏃",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# Inject Google AdSense script into the parent document <head>
+components.html(
+    """
+    <script>
+      if (!window.parent.document.querySelector('script[src*="adsbygoogle.js"]')) {
+        const script = window.parent.document.createElement("script");
+        script.async = true;
+        script.src = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8959255234600715";
+        script.crossOrigin = "anonymous";
+        window.parent.document.head.appendChild(script);
+      }
+    </script>
+    """,
+    height=0,
+    width=0,
+)
 def get_db():
     url = os.getenv("TURSO_DATABASE_URL")
     token = os.getenv("TURSO_AUTH_TOKEN")
