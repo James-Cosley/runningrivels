@@ -1739,7 +1739,7 @@ if not st.session_state["user"]:
                         (u_in.strip(), hash_password(p_in)),
                     )
                     row = cur.fetchone()
-                   if row:
+                    if row:
                         logged_u = row[0]
                         if st.session_state["pending_rival"] and st.session_state["pending_rival"] != logged_u:
                             cur.execute(
