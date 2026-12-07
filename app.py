@@ -27,7 +27,7 @@ st.set_page_config(
 
 
 # ---------------------------------------------------------
-# Timezone-Safe Date Helpers (Fixes Sunday Evening 0-Mile Bug)
+# Timezone-Safe Date Helpers
 # ---------------------------------------------------------
 def get_local_now() -> datetime:
     tz_name = os.environ.get("APP_TIMEZONE", "America/Los_Angeles").strip() or "America/Los_Angeles"
@@ -110,7 +110,8 @@ def init_db():
             end_lon REAL DEFAULT NULL,
             rpe INTEGER DEFAULT 5,
             soreness TEXT DEFAULT 'Fresh',
-            elev_gain_ft REAL DEFAULT 0.0
+            elev_gain_ft REAL DEFAULT 0.0,
+            surface TEXT DEFAULT 'Road'
         )
     """)
     cur.execute("""
@@ -145,15 +146,6 @@ def init_db():
             target_miles REAL NOT NULL
         )
     """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS course_profiles (
-            course_name TEXT PRIMARY KEY,
-            distance_mi REAL NOT NULL,
-            rating_factor REAL NOT NULL,
-            sample_count INTEGER DEFAULT 0,
-            raw_sample TEXT DEFAULT ''
-        )
-    """)
 
     for alter_sql in [
         "ALTER TABLE users ADD COLUMN weekly_goal REAL DEFAULT 25.0",
@@ -169,6 +161,7 @@ def init_db():
         "ALTER TABLE runs ADD COLUMN rpe INTEGER DEFAULT 5",
         "ALTER TABLE runs ADD COLUMN soreness TEXT DEFAULT 'Fresh'",
         "ALTER TABLE runs ADD COLUMN elev_gain_ft REAL DEFAULT 0.0",
+        "ALTER TABLE runs ADD COLUMN surface TEXT DEFAULT 'Road'",
     ]:
         try:
             cur.execute(alter_sql)
@@ -204,6 +197,58 @@ def calculate_streak(dates_list) -> int:
         else:
             break
     return streak
+
+
+def compute_earned_badges(total_miles: float, streak_days: int, run_count: int) -> list[str]:
+    badges = []
+    if run_count >= 1:
+        badges.append("👟 First Stride")
+    if streak_days >= 7:
+        badges.append("🔥 7-Day Streak")
+    if streak_days >= 30:
+        badges.append("⚡ 30-Day Iron Streak")
+    if total_miles >= 50:
+        badges.append("🥉 50-Mile Club")
+    if total_miles >= 100:
+        badges.append("🥈 100-Mile Club")
+    if total_miles >= 250:
+        badges.append("🥇 250-Mile Season")
+    if total_miles >= 500:
+        badges.append("👑 500-Mile Legend")
+    return badges
+
+
+def compute_acwr(runs_rows, today_dt) -> tuple[float, float, float]:
+    last_7_mi = sum(
+        float(r[2]) for r in runs_rows
+        if 0 <= (today_dt - parse_run_date_safe(r[1])).days <= 6
+    )
+    last_28_mi = sum(
+        float(r[2]) for r in runs_rows
+        if 0 <= (today_dt - parse_run_date_safe(r[1])).days <= 27
+    )
+    chronic_weekly_avg = last_28_mi / 4.0
+    ratio = round(last_7_mi / max(chronic_weekly_avg, 1.0), 2) if chronic_weekly_avg > 0 else 1.0
+    return round(last_7_mi, 1), round(chronic_weekly_avg, 1), ratio
+
+
+def compute_rivalry_series_record(my_runs, rival_runs, today_dt, weeks_back: int = 8) -> tuple[int, int, int]:
+    wins, losses, ties = 0, 0, 0
+    curr_wk_start = get_week_start(today_dt)
+    for w in range(weeks_back):
+        w_start = curr_wk_start - timedelta(days=7 * w)
+        w_end = w_start + timedelta(days=6)
+        m_sum = sum(float(r[2]) for r in my_runs if w_start <= parse_run_date_safe(r[1]) <= w_end)
+        r_sum = sum(float(x[1]) for x in rival_runs if w_start <= parse_run_date_safe(x[0]) <= w_end)
+        if m_sum == 0 and r_sum == 0:
+            continue
+        if m_sum > r_sum:
+            wins += 1
+        elif r_sum > m_sum:
+            losses += 1
+        else:
+            ties += 1
+    return wins, losses, ties
 
 
 def parse_time_to_seconds(time_str: str):
@@ -580,7 +625,7 @@ def generate_story_card_png(title: str, subtitle: str, rows: list[tuple[str, str
 
 
 # ---------------------------------------------------------
-# Jack Daniels VDOT Formula Engine
+# Jack Daniels VDOT & Altitude Oxygen Engine
 # ---------------------------------------------------------
 def compute_vdot(distance_meters: float, time_seconds: float) -> float:
     t_min = time_seconds / 60.0
@@ -609,6 +654,11 @@ def pace_per_mile_from_vo2_fraction(vdot: float, fraction: float) -> float:
     v_m_per_min = (-b + math.sqrt(disc)) / (2 * a)
     meters_per_sec = v_m_per_min / 60.0
     return 1609.344 / meters_per_sec
+
+
+def altitude_vo2_retention(elevation_ft: float) -> float:
+    km = max(0.0, elevation_ft * 0.0003048)
+    return max(0.75, 1.0 - 0.0065 * (km ** 1.35))
 
 
 # ---------------------------------------------------------
@@ -841,16 +891,17 @@ def render_help_center(webhook_url: str = ""):
 
 
 # ---------------------------------------------------------
-# Track Splits, Audio Timer, VDOT, Heat & Fueling Calculators
+# Track Splits, VDOT, AI Coach Plan, Altitude/Wind, Lane Staggers & Timer
 # ---------------------------------------------------------
-def render_splits_and_vdot_tools(default_5k_pr: str = "18:30"):
-    sub_splits, sub_vdot, sub_heat, sub_timer, sub_warmup, sub_guides = st.tabs([
+def render_splits_and_vdot_tools(default_5k_pr: str = "18:30", target_weekly_miles: float = 30.0):
+    sub_splits, sub_vdot, sub_plan, sub_env, sub_track, sub_timer, sub_warmup = st.tabs([
         "⏱️ Positive / Negative Splits",
         "📈 VDOT & Workouts",
-        "🌡️ Heat & Fueling",
+        "🗓️ AI Coach 7-Day Plan",
+        "🏔️ Altitude, Heat & Wind",
+        "🏟️ Lane Staggers",
         "🔊 Split Timer",
         "🏁 Meet Warm-Up",
-        "📚 Pacing Guides",
     ])
 
     with sub_splits:
@@ -935,6 +986,7 @@ def render_splits_and_vdot_tools(default_5k_pr: str = "18:30"):
         ref_sec = parse_time_to_seconds(ref_time_input)
         if not ref_sec or ref_sec < 180:
             st.warning("Enter a valid race time (e.g., 4:45 for 1600m or 18:30 for 5K).")
+            vdot_score = 52.0
         else:
             vdot_score = compute_vdot(ref_meters_map[ref_dist_label], ref_sec)
             st.metric("🎯 Your Current VDOT Fitness Score", f"{vdot_score:.1f}")
@@ -964,51 +1016,110 @@ def render_splits_and_vdot_tools(default_5k_pr: str = "18:30"):
                     eq_rows.append({"Distance": label, "Predicted Time": format_seconds_to_pace(pred_s)})
                 st.dataframe(pd.DataFrame(eq_rows), use_container_width=True, hide_index=True)
 
-            workout_type = st.selectbox(
-                "Generate Custom Track Session",
-                [
-                    "VO2max 800m Repeats (6 × 800m)",
-                    "Lactate Threshold Cruise Miles (4 × 1600m)",
-                    "Speed Economy 200m Repeats (8 × 200m)",
-                ],
-            )
-            if "800m" in workout_type:
-                rep_800 = (interval_pace / 1609.344) * 800.0
-                st.info(f"**Workout:** 2 mi Easy warm-up → **6 × 800m @ {format_seconds_to_pace(rep_800, True)}** (2:00 jog rest) → 1.5 mi Easy cool-down.")
-            elif "1600m" in workout_type:
-                st.info(f"**Workout:** 2 mi Easy warm-up → **4 × 1 Mile @ {format_seconds_to_pace(thresh_pace)}** (1:00 standing/jog rest) → 1.5 mi Easy cool-down.")
-            else:
-                rep_200 = (rep_pace / 1609.344) * 200.0
-                st.info(f"**Workout:** 2 mi Easy warm-up + drills → **8 × 200m @ {format_seconds_to_pace(rep_200, True)}** (200m walk/jog recovery) → 1.5 mi Easy cool-down.")
+    with sub_plan:
+        st.markdown("**🗓️ Personalized 7-Day Training Schedule (80/20 Polarized)**")
+        pc1, pc2 = st.columns(2)
+        with pc1:
+            plan_miles = st.number_input("Target Weekly Mileage", min_value=10.0, max_value=120.0, value=float(target_weekly_miles), step=2.0)
+        with pc2:
+            plan_focus = st.selectbox("Training Phase", ["Base Building", "Mid-Season Speed & Threshold", "Championship Peak / Taper"])
 
-    with sub_heat:
-        h_left, h_right = st.columns(2)
-        with h_left:
-            st.markdown("**🌡️ Heat & Humidity Pace Adjuster**")
-            base_pace_str = st.text_input("Ideal Cool-Weather Pace (/mi)", value="6:00")
-            temp_f = st.slider("Race-Day Temperature (°F)", min_value=50, max_value=105, value=82)
+        easy_p = format_seconds_to_pace(pace_per_mile_from_vo2_fraction(vdot_score, 0.66))
+        tempo_p = format_seconds_to_pace(pace_per_mile_from_vo2_fraction(vdot_score, 0.88))
+        int_400 = format_seconds_to_pace(pace_per_mile_from_vo2_fraction(vdot_score, 0.98) / 4.023, True)
+
+        if "Base" in plan_focus:
+            w_schedule = [
+                ("Monday", f"{round(plan_miles * 0.16, 1)} mi Easy + 4 × 100m strides", f"{easy_p} /mi"),
+                ("Tuesday", f"{round(plan_miles * 0.18, 1)} mi Fartlek (6 × 2 min surge / 1 min jog)", f"{tempo_p} surges"),
+                ("Wednesday", f"{round(plan_miles * 0.14, 1)} mi Recovery Run + Core", f"{easy_p} /mi"),
+                ("Thursday", f"{round(plan_miles * 0.18, 1)} mi Aerobic Hills + Drills", f"{easy_p} /mi"),
+                ("Friday", f"{round(plan_miles * 0.10, 1)} mi Easy Shakeout", f"{easy_p} /mi"),
+                ("Saturday", f"{round(plan_miles * 0.24, 1)} mi Progressive Long Run", f"{easy_p} → {tempo_p} /mi"),
+                ("Sunday", "Rest / Mobility & Foam Roll", "Recovery"),
+            ]
+        elif "Mid-Season" in plan_focus:
+            w_schedule = [
+                ("Monday", f"{round(plan_miles * 0.15, 1)} mi Easy + Strides", f"{easy_p} /mi"),
+                ("Tuesday", f"{round(plan_miles * 0.18, 1)} mi Track Intervals: 5 × 1000m (2:00 rest)", f"{int_400} /400m"),
+                ("Wednesday", f"{round(plan_miles * 0.14, 1)} mi Easy Recovery", f"{easy_p} /mi"),
+                ("Thursday", f"{round(plan_miles * 0.18, 1)} mi Cruise Threshold: 3 × 1 Mile (1:00 rest)", f"{tempo_p} /mi"),
+                ("Friday", f"{round(plan_miles * 0.12, 1)} mi Pre-Meet Shakeout + 4 Strides", f"{easy_p} /mi"),
+                ("Saturday", f"{round(plan_miles * 0.23, 1)} mi Race Day or Steady Long Run", "Race Effort"),
+                ("Sunday", "Rest / Light Walk", "Recovery"),
+            ]
+        else:
+            taper_mi = round(plan_miles * 0.65, 1)
+            w_schedule = [
+                ("Monday", f"{round(taper_mi * 0.20, 1)} mi Easy + 4 × 100m strides", f"{easy_p} /mi"),
+                ("Tuesday", f"{round(taper_mi * 0.24, 1)} mi Sharpener: 4 × 400m @ Race Pace (2:00 rest)", f"{int_400} /400m"),
+                ("Wednesday", f"{round(taper_mi * 0.18, 1)} mi Easy Recovery", f"{easy_p} /mi"),
+                ("Thursday", f"{round(taper_mi * 0.20, 1)} mi Easy + 3 × 200m smooth", f"{easy_p} /mi"),
+                ("Friday", f"{round(taper_mi * 0.18, 1)} mi Course Walk + 15 min Shakeout", f"{easy_p} /mi"),
+                ("Saturday", "🏆 CHAMPIONSHIP RACE DAY", "All-Out Effort"),
+                ("Sunday", "Rest & Celebrate", "Recovery"),
+            ]
+        st.dataframe(pd.DataFrame(w_schedule, columns=["Day", "Session", "Target Pace"]), use_container_width=True, hide_index=True)
+
+    with sub_env:
+        e1, e2, e3 = st.columns(3)
+        with e1:
+            st.markdown("**🏔️ Altitude Oxygen Converter**")
+            alt_time_str = st.text_input("Sea-Level 5K / Race Time", value="17:30")
+            elev_ft = st.number_input("Venue Elevation (feet)", min_value=0, max_value=12000, value=5400, step=200)
+            alt_sec = parse_time_to_seconds(alt_time_str)
+            if alt_sec:
+                ret = altitude_vo2_retention(elev_ft)
+                alt_equiv_sec = alt_sec / ret
+                st.metric(
+                    f"Equivalent Time at {elev_ft:,} ft",
+                    format_seconds_to_pace(alt_equiv_sec, True),
+                    delta=f"+{round(alt_equiv_sec - alt_sec, 1)}s slower due to thinner air",
+                    delta_color="inverse",
+                )
+        with e2:
+            st.markdown("**🌡️ Heat & Humidity Adjuster**")
+            base_pace_str = st.text_input("Cool-Weather Pace (/mi)", value="6:00")
+            temp_f = st.slider("Temp (°F)", min_value=50, max_value=105, value=82)
             humidity_pct = st.slider("Humidity (%)", min_value=10, max_value=100, value=55)
             bp_sec = parse_time_to_seconds(base_pace_str)
             if bp_sec:
-                heat_index_penalty = max(0.0, (temp_f - 60) * 0.45) + max(0.0, (humidity_pct - 50) * 0.12)
-                adj_pace_sec = bp_sec + heat_index_penalty
+                heat_pen = max(0.0, (temp_f - 60) * 0.45) + max(0.0, (humidity_pct - 50) * 0.12)
                 st.metric(
-                    "Adjusted Hot-Weather Target Pace",
-                    f"{format_seconds_to_pace(adj_pace_sec)} /mi",
-                    delta=f"+{heat_index_penalty:.1f} sec/mi slower due to heat",
+                    "Hot-Weather Target Pace",
+                    f"{format_seconds_to_pace(bp_sec + heat_pen)} /mi",
+                    delta=f"+{heat_pen:.1f} sec/mi slowdown",
                     delta_color="inverse",
                 )
-        with h_right:
-            st.markdown("**🥤 Race-Day Fueling & Hydration Calculator**")
+        with e3:
+            st.markdown("**💨 Wind Resistance & Fueling**")
+            wind_mph = st.slider("Headwind (+) / Tailwind (-) mph", min_value=-20, max_value=25, value=12)
+            wind_delta_sec = round(wind_mph * 0.85 if wind_mph > 0 else wind_mph * 0.45, 1)
             body_wt = st.number_input("Body Weight (lbs)", min_value=80, max_value=300, value=140, step=2)
-            fuel_dist = st.selectbox("Race Distance", ["5K Cross Country", "10K", "Half Marathon", "Marathon"])
-            pre_carbs_g = round(body_wt * (0.6 if "5K" in fuel_dist else 1.2))
-            pre_water_oz = round(body_wt * 0.12)
-            in_race_carbs = 0 if "5K" in fuel_dist else (30 if "10K" in fuel_dist else 65)
-            st.info(
-                f"- **2–3 Hours Before Gun:** `{pre_carbs_g}g` easily digestible carbs + `{pre_water_oz} oz` water/electrolytes\n"
-                f"- **During Race:** `{in_race_carbs}g` carbs/hour ({'No mid-race gels needed for 5K' if in_race_carbs == 0 else '1 energy gel every 35–40 min'})"
+            st.metric(
+                "Wind Pace Impact",
+                f"{wind_delta_sec:+.1f} sec/mi",
+                delta="Headwind penalty" if wind_delta_sec > 0 else "Tailwind boost",
+                delta_color="inverse" if wind_delta_sec > 0 else "normal",
             )
+            st.caption(f"Pre-race fuel: `{round(body_wt * 0.8)}g` carbs + `{round(body_wt * 0.12)} oz` water 2.5 hrs prior.")
+
+    with sub_track:
+        st.markdown("**🏟️ Standard 400m Track Lane Stagger & Extra Distance Reference**")
+        st.caption("Running in Lane 2 instead of the rail in Lane 1 adds +7.67m per lap (+30.7m over a 1600m race = ~4.5 seconds!).")
+        lane_rows = []
+        for lane in range(1, 9):
+            extra_per_lap = round((lane - 1) * 7.67, 2)
+            stagger_200 = round(extra_per_lap / 2.0, 2)
+            stagger_400 = extra_per_lap
+            extra_1600 = round(extra_per_lap * 4.0, 1)
+            lane_rows.append({
+                "Lane": f"Lane {lane}",
+                "200m Stagger": f"+{stagger_200} m",
+                "400m Stagger": f"+{stagger_400} m",
+                "Extra Distance in 1600m (if wide)": f"+{extra_1600} m",
+            })
+        st.dataframe(pd.DataFrame(lane_rows), use_container_width=True, hide_index=True)
 
     with sub_timer:
         st.caption("Track-side split stopwatch with automatic audio beep every target lap.")
@@ -1105,25 +1216,6 @@ def render_splits_and_vdot_tools(default_5k_pr: str = "18:30"):
         for idx, s in enumerate(steps):
             st.checkbox(s, key=f"wu_{race_ev}_{idx}")
 
-    with sub_guides:
-        st.markdown("**📚 Race Pacing & Training Playbook**")
-        with st.expander("Negative vs. Positive Splits: Which Wins More Races?"):
-            st.write(
-                "Nearly every world record from the 1500m to the Marathon was run with a slight **negative split** (1–2% faster second half), "
-                "avoiding early lactate buildup. High school championship XC races often reward a controlled **even or slight negative split** "
-                "over the second half of the course."
-            )
-        with st.expander("Sub-18:00 5K Cross Country Pacing Strategy (5:47 /mi)"):
-            st.write(
-                "A sub-18:00 5K averages **5:47 per mile**. Run the first mile controlled in **5:45–5:50** rather than sprinting "
-                "the opening straightaway, lock onto a teammate's shoulder during Mile 2, and surge over the crest of hills."
-            )
-        with st.expander("Summer Base Building & The 10% Rule"):
-            st.write(
-                "Increase weekly mileage by no more than **10% per week**, keep 80% of runs in your Easy (E) zone, "
-                "and take a cutback recovery week (75% volume) every 4th week to prevent shin splints and stress reactions."
-            )
-
 
 # ---------------------------------------------------------
 # App Initialization & Session State
@@ -1147,7 +1239,7 @@ st.markdown(
 hdr_left, hdr_right = st.columns([4, 1.3])
 with hdr_left:
     st.title("🏃 RUNNING RIVALS")
-    st.caption("Cross-Team Rivalries • AI Athletic.net Course Converter • NCAA Recruiting Standards • VDOT")
+    st.caption("Cross-Team Rivalries • AI Athletic.net Course Converter • Relay Optimizer • NCAA Recruiting & VDOT")
 with hdr_right:
     st.write("")
     active_webhook = ""
@@ -1272,7 +1364,7 @@ user_team, pr_1600, pr_3200, pr_5k, user_rival, weekly_goal, goal_race_name, goa
 weekly_goal = float(weekly_goal) if weekly_goal else 25.0
 
 cur.execute(
-    "SELECT id, run_date, miles, minutes, notes, shoe, start_lat, start_lon, end_lat, end_lon, rpe, soreness, elev_gain_ft "
+    "SELECT id, run_date, miles, minutes, notes, shoe, start_lat, start_lon, end_lat, end_lon, rpe, soreness, elev_gain_ft, surface "
     "FROM runs WHERE username = ? ORDER BY run_date DESC, id DESC",
     (username,),
 )
@@ -1283,6 +1375,7 @@ my_shoes = cur.fetchall()
 
 streak_days = calculate_streak([r[1] for r in my_runs])
 total_miles = round(sum(float(r[2]) for r in my_runs), 1)
+earned_badges = compute_earned_badges(total_miles, streak_days, len(my_runs))
 
 today_dt = get_local_today()
 week_start = get_week_start(today_dt)
@@ -1294,12 +1387,14 @@ week_miles = round(
     ),
     1,
 )
+last_7d_miles, chronic_wk_avg, acwr_ratio = compute_acwr(my_runs, today_dt)
 
 # Live Rival Stats (works across ANY team/school)
 rival_week_miles = 0.0
 rival_total_miles = 0.0
 rival_streak = 0
 rival_team_display = ""
+riv_runs_all = []
 if user_rival:
     cur.execute("SELECT team FROM users WHERE username = ?", (user_rival,))
     rt_row = cur.fetchone()
@@ -1340,6 +1435,8 @@ top_l, top_r = st.columns([4, 1])
 with top_l:
     crown_badge = " 👑 Weekly Crew Crown Holder" if has_weekly_crown else ""
     st.markdown(f"### Welcome back, **{username}** {f'({user_team})' if user_team else ''}{crown_badge}")
+    if earned_badges:
+        st.caption("Badges Earned: " + "  •  ".join(earned_badges))
 with top_r:
     if st.button("Sign Out"):
         st.session_state["user"] = None
@@ -1351,28 +1448,34 @@ if user_rival:
     combined_wk = max(week_miles + rival_week_miles, 0.1)
     my_share = min(max(week_miles / combined_wk, 0.05), 0.95) if (week_miles > 0 or rival_week_miles > 0) else 0.5
     cross_tag = f" ({rival_team_display})" if rival_team_display else ""
+    w_cnt, l_cnt, t_cnt = compute_rivalry_series_record(my_runs, riv_runs_all, today_dt)
 
     if diff_wk < 0:
         st.error(
             f"🚨 **RIVAL OVERTAKE ALERT:** **{user_rival}**{cross_tag} leads this week's mileage showdown "
-            f"**{rival_week_miles} mi** to **{week_miles} mi** (`+{abs(diff_wk)} mi` ahead)—log a run to reclaim the lead!"
+            f"**{rival_week_miles} mi** to **{week_miles} mi** (`+{abs(diff_wk)} mi` ahead | 8-Wk Series: `{w_cnt}W-{l_cnt}L-{t_cnt}T`)!"
         )
     elif diff_wk > 0:
         st.success(
             f"⚔️ **WEEKLY RIVAL SHOWDOWN:** You lead **{user_rival}**{cross_tag} **{week_miles} mi** to **{rival_week_miles} mi** "
-            f"(`+{diff_wk} mi` ahead this week)!"
+            f"(`+{diff_wk} mi` ahead | 8-Wk Series: `{w_cnt}W-{l_cnt}L-{t_cnt}T`)!"
         )
     else:
-        st.info(f"⚔️ **WEEKLY RIVAL SHOWDOWN:** Dead heat with **{user_rival}**{cross_tag} at **{week_miles} mi** each this week!")
+        st.info(f"⚔️ **WEEKLY RIVAL SHOWDOWN:** Dead heat with **{user_rival}**{cross_tag} at **{week_miles} mi** each (8-Wk Series: `{w_cnt}W-{l_cnt}L-{t_cnt}T`)!")
 
     st.progress(my_share, text=f"Weekly Rivalry Tug-of-War: {username} ({week_miles} mi) vs. {user_rival} ({rival_week_miles} mi)")
 
-if len(my_runs) >= 3:
+if acwr_ratio > 1.5 and last_7d_miles >= 15.0:
+    st.warning(
+        f"🛡️ **ACWR Injury Shield Alert:** Your 7-day volume (`{last_7d_miles} mi`) is `{acwr_ratio}x` your 4-week average "
+        f"(`{chronic_wk_avg} mi/wk`). Keep workload spikes under `1.3x` to prevent stress fractures and shin splints."
+    )
+elif len(my_runs) >= 3:
     last_three_rpe = [int(r[10] or 5) for r in my_runs[:3]]
     if all(x >= 8 for x in last_three_rpe):
         st.warning(
             "⚠️ **Recovery Guard Alert:** Your last 3 logged runs were all high-effort (`8+ RPE`). "
-            "Consider an Easy recovery run or cross-training day to reduce shin splint / overtraining risk."
+            "Consider an Easy recovery run or cross-training day."
         )
 
 if goal_race_name and goal_race_date:
@@ -1391,8 +1494,8 @@ if goal_race_name and goal_race_date:
 
 k1, k2, k3, k4 = st.columns(4)
 k1.metric("🔥 Current Streak", f"{streak_days} days")
-k2.metric("📅 This Week", f"{week_miles} / {weekly_goal:.0f} mi")
-k3.metric("🛣️ Lifetime Miles", f"{total_miles} mi")
+k2.metric("📅 This Week (Mon–Sun)", f"{week_miles} / {weekly_goal:.0f} mi", delta=f"{last_7d_miles} mi in last 7 days")
+k3.metric("🛣️ Lifetime Miles", f"{total_miles} mi", delta=f"ACWR Load: {acwr_ratio}x")
 k4.metric("⚔️ Locked Rival", f"{user_rival} ({rival_team_display})" if user_rival else "None set")
 
 prog_pct = min(week_miles / max(weekly_goal, 1.0), 1.0)
@@ -1409,9 +1512,9 @@ tab_rival, tab_converter, tab_log, tab_feed, tab_board, tab_gear, tab_calc = st.
     "⚖️ Course & Event Converter",
     "⌚ Log / Import Run",
     "👊 Crew Activity & Kudos",
-    "🏆 Leaderboard & Crew Challenge",
+    "🏆 Leaderboard, Relays & XC Meet",
     "👟 Shoes, PRs & Recruiting",
-    "📈 Splits, VDOT, Heat & Timer",
+    "📈 Splits, VDOT, AI Plan & Timer",
 ])
 
 # ---------------------------------------------------------
@@ -1779,7 +1882,7 @@ with tab_converter:
 
 
 # ---------------------------------------------------------
-# Page 3: Log Run + Elevation GAP GPX Importer & Webhook
+# Page 3: Log Run + Elevation GAP GPX Importer & CSV Export
 # ---------------------------------------------------------
 with tab_log:
     col_import, col_form = st.columns([1.05, 1])
@@ -1851,15 +1954,19 @@ with tab_log:
             run_date = st.date_input("Run Date", value=default_date)
             miles = st.number_input("Distance (miles)", min_value=0.1, max_value=100.0, value=float(default_miles), step=0.01)
             minutes = st.number_input("Duration (minutes)", min_value=1.0, max_value=1000.0, value=float(default_minutes), step=0.1)
+            surf_col, shoe_col = st.columns(2)
+            with surf_col:
+                surface_val = st.selectbox("Surface", ["Road", "Dirt / Trail", "Track", "Grass / XC", "Treadmill"])
+            with shoe_col:
+                selected_shoe = st.selectbox("Running Shoe", shoe_options)
             rpe_val = st.slider("Effort Level (RPE 1 = Easy Jog, 10 = All-Out Race)", min_value=1, max_value=10, value=5)
             soreness_val = st.selectbox("How Do Your Legs Feel?", ["Fresh", "Normal", "Tight Calves", "Sore / Heavy"])
-            selected_shoe = st.selectbox("Running Shoe (optional)", shoe_options)
             notes = st.text_input("Workout Notes", value=default_notes, placeholder="e.g., 6x800m repeats or easy recovery")
             if st.form_submit_button("Save Run"):
                 shoe_val = "" if selected_shoe == "None" else selected_shoe
                 cur.execute(
-                    "INSERT INTO runs (username, run_date, miles, minutes, notes, shoe, start_lat, start_lon, end_lat, end_lon, rpe, soreness, elev_gain_ft) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO runs (username, run_date, miles, minutes, notes, shoe, start_lat, start_lon, end_lat, end_lon, rpe, soreness, elev_gain_ft, surface) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         username,
                         str(run_date),
@@ -1874,6 +1981,7 @@ with tab_log:
                         int(rpe_val),
                         soreness_val,
                         float(default_elev),
+                        surface_val,
                     ),
                 )
                 conn.commit()
@@ -1883,20 +1991,34 @@ with tab_log:
 
     if my_runs:
         st.divider()
-        st.subheader("📊 Mileage Chart & Manage Recent Runs")
+        st.subheader("📊 Mileage Chart, Surface Breakdown & CSV Recruiting Export")
         df_runs = pd.DataFrame(
             my_runs,
-            columns=["ID", "Date", "Miles", "Minutes", "Notes", "Shoe", "s_lat", "s_lon", "e_lat", "e_lon", "RPE", "Feel", "Elev (ft)"],
+            columns=["ID", "Date", "Miles", "Minutes", "Notes", "Shoe", "s_lat", "s_lon", "e_lat", "e_lon", "RPE", "Feel", "Elev (ft)", "Surface"],
         )
+        df_runs["Surface"] = df_runs["Surface"].fillna("Road")
         df_runs["Pace"] = df_runs.apply(
             lambda r: f"{format_seconds_to_pace((r['Minutes'] * 60.0) / max(r['Miles'], 0.01))} /mi",
             axis=1,
         )
-        st.bar_chart(df_runs.groupby("Date")["Miles"].sum())
-        st.dataframe(
-            df_runs[["Date", "Miles", "Minutes", "Pace", "RPE", "Feel", "Shoe", "Notes"]],
-            use_container_width=True,
-            hide_index=True,
+
+        ch1, ch2 = st.columns([1.6, 1])
+        with ch1:
+            st.bar_chart(df_runs.groupby("Date")["Miles"].sum())
+        with ch2:
+            surf_summary = df_runs.groupby("Surface")["Miles"].sum().reset_index()
+            surf_summary["Miles"] = surf_summary["Miles"].round(1)
+            st.markdown("**Surface Mileage Split**")
+            st.dataframe(surf_summary, use_container_width=True, hide_index=True)
+
+        export_df = df_runs[["Date", "Miles", "Minutes", "Pace", "Surface", "RPE", "Feel", "Shoe", "Notes"]]
+        st.dataframe(export_df, use_container_width=True, hide_index=True)
+
+        st.download_button(
+            label="📥 Export Full Training Log (CSV for College Coaches)",
+            data=export_df.to_csv(index=False).encode("utf-8"),
+            file_name=f"running_rivals_log_{username}.csv",
+            mime="text/csv",
         )
 
         with st.expander("🗑️ Delete an Accidental or Duplicate Run"):
@@ -1965,7 +2087,7 @@ with tab_feed:
 
 
 # ---------------------------------------------------------
-# Page 5: Leaderboard, Crew Collective Goal & XC Dual Meet
+# Page 5: Leaderboard, Track Relay Optimizer & XC Virtual Dual Meet
 # ---------------------------------------------------------
 with tab_board:
     if user_team:
@@ -2081,6 +2203,33 @@ with tab_board:
         else:
             st.info("Once two different Team Crews join and enter 5K PRs, run a live cross country dual meet here!")
 
+    st.divider()
+    st.subheader("🏃‍♂️ Track Relay Team Lineup Optimizer (4×100m, 4×400m & 4×800m)")
+    relay_ev = st.radio("Select Relay Event", ["4×100m Relay", "4×400m Relay", "4×800m Relay"], horizontal=True)
+    rc1, rc2, rc3, rc4 = st.columns(4)
+    default_splits = ["11.40", "11.55", "11.65", "11.30"] if "100" in relay_ev else (["52.5", "53.4", "54.0", "51.8"] if "400" in relay_ev else ["2:02.0", "2:05.5", "2:06.0", "2:00.5"])
+    leg_inputs = []
+    for idx, col_obj in enumerate([rc1, rc2, rc3, rc4], start=1):
+        with col_obj:
+            r_nm = st.text_input(f"Runner {idx} Name", value=f"Runner {idx}", key=f"rel_nm_{idx}")
+            r_sp = st.text_input(f"Leg {idx} Split", value=default_splits[idx - 1], key=f"rel_sp_{idx}")
+            s_val = parse_time_to_seconds(r_sp)
+            if s_val:
+                leg_inputs.append((r_nm, s_val, r_sp))
+
+    if len(leg_inputs) == 4:
+        sorted_legs = sorted(leg_inputs, key=lambda x: x[1])
+        # Optimal order: 2nd fastest Lead-off, 3rd fastest 2nd leg, 4th fastest 3rd leg, Fastest Anchor
+        optimal_order = [sorted_legs[1], sorted_legs[2], sorted_legs[3], sorted_legs[0]]
+        total_relay_sec = sum(x[1] for x in optimal_order)
+        st.success(
+            f"⏱️ **Projected {relay_ev} Time:** **`{format_seconds_to_pace(total_relay_sec, True)}`**  |  "
+            f"**Optimal Order:** 1. {optimal_order[0][0]} (`{optimal_order[0][2]}`) → "
+            f"2. {optimal_order[1][0]} (`{optimal_order[1][2]}`) → "
+            f"3. {optimal_order[2][0]} (`{optimal_order[2][2]}`) → "
+            f"4. Anchor: **{optimal_order[3][0]}** (`{optimal_order[3][2]}`)"
+        )
+
 
 # ---------------------------------------------------------
 # Page 6: Running Shoe Tracker, PR Trophy Case, NCAA Recruiting & Taper
@@ -2189,7 +2338,10 @@ with tab_gear:
             for s_id, s_nm, s_ini in my_shoes:
                 logged_on_shoe = sum(float(r[2]) for r in my_runs if r[5] == s_nm)
                 total_shoe_mi = round(float(s_ini) + logged_on_shoe, 1)
-                status_tag = "⚠️ Replace Soon (400+ mi)" if total_shoe_mi >= 400.0 else "✅ Healthy Cushion"
+                status_tag = (
+                    "⚠️ Replace Now (400+ mi)" if total_shoe_mi >= 400.0
+                    else ("🟡 Midsole Wearing (300+ mi)" if total_shoe_mi >= 300.0 else "✅ Healthy Cushion")
+                )
                 st.write(f"**{s_nm}** — `{total_shoe_mi} / 400 mi` ({status_tag})")
                 st.progress(min(total_shoe_mi / 400.0, 1.0))
         else:
@@ -2197,7 +2349,10 @@ with tab_gear:
 
 
 # ---------------------------------------------------------
-# Page 7: Positive/Negative Splits, VDOT, Heat & Fueling, Timer & Meet Warm-Up
+# Page 7: Positive/Negative Splits, VDOT, AI Coach Plan, Altitude/Wind & Timer
 # ---------------------------------------------------------
 with tab_calc:
-    render_splits_and_vdot_tools(default_5k_pr=pr_5k if pr_5k else "18:30")
+    render_splits_and_vdot_tools(
+        default_5k_pr=pr_5k if pr_5k else "18:30",
+        target_weekly_miles=weekly_goal,
+    )
