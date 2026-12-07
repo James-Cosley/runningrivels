@@ -15,7 +15,30 @@ import libsql_experimental as libsql
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
+import os
 
+turso_url = os.getenv("TURSO_DATABASE_URL", "").strip()
+turso_token = os.getenv("TURSO_AUTH_TOKEN", "").strip()
+is_cloud_synced = bool(turso_url and turso_token)
+
+if is_cloud_synced:
+    st.markdown(
+        """
+        <div style="color: #000000 !important; background-color: #FFFFFF; border: 1px solid #000000; border-radius: 6px; padding: 0.5rem 0.75rem; font-size: 0.85rem;">
+            <strong style="color: #000000 !important;">Database Status:</strong> Connected to Turso Cloud (persistent storage active).
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+else:
+    st.markdown(
+        """
+        <div style="color: #000000 !important; background-color: #FFFFFF; border: 1px solid #000000; border-radius: 6px; padding: 0.5rem 0.75rem; font-size: 0.85rem;">
+            <strong style="color: #000000 !important;">Database Status:</strong> Local SQLite fallback (set TURSO_DATABASE_URL &amp; TURSO_AUTH_TOKEN in Render).
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 try:
     from rival_matcher import (
         EVENT_TO_DB_COL,
