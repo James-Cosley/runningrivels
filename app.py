@@ -1441,6 +1441,13 @@ st.markdown(
     .stApp div[data-testid="stMetricValue"],
     .stApp div[data-testid="stMetricLabel"] {
         color: #f8fafc !important;
+        [data-testid="stAlert"] p,
+    [data-testid="stAlert"] span,
+    [data-testid="stAlert"] strong,
+    [data-testid="stAlert"] em,
+    [data-testid="stAlert"] div {
+        color: #000000 !important;
+    }
     }
     [data-testid="stMetricValue"] {
         font-variant-numeric: tabular-nums;
