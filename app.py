@@ -1823,18 +1823,17 @@ if not st.session_state["user"]:
                 ORDER BY total_miles DESC
                 LIMIT 10
             """)
+
         leaders = cur.fetchall()
         if leaders:
             df_lead = pd.DataFrame(leaders, columns=["Athlete", "Affiliation", "Total Miles", "Sessions"])
             df_lead["Total Miles"] = df_lead["Total Miles"].round(1)
             st.dataframe(df_lead, use_container_width=True, hide_index=True)
-        if leaderboard_rows:  # or if not df.empty:
-            st.dataframe(df)
         else:
             st.markdown(
                 """
-                <div style="color: #000000; background-color: #FFFFFF; border: 1px solid #000000; border-radius: 6px; padding: 0.75rem 1rem; font-weight: 500;">
-                Register an athlete account to establish the inaugural leaderboard.
+                <div style="color: #000000 !important; background-color: #FFFFFF; border: 1px solid #000000; border-radius: 6px; padding: 0.75rem 1rem; font-weight: 500;">
+                    Register an athlete account to establish the inaugural leaderboard.
                 </div>
                 """,
                 unsafe_allow_html=True,
