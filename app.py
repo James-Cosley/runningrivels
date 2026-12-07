@@ -539,6 +539,104 @@ def convert_points_to_event_seconds(points: float, target_event: str) -> float:
 
 
 # ---------------------------------------------------------
+# AI Rival Matchmaker (Finds Closest Runner by Race PRs / Fitness)
+# ---------------------------------------------------------
+def ai_find_best_rival_match(cur, username: str, my_prs: dict, my_week_miles: float):
+    """
+    Compares the user's saved race PRs against every other runner in the database.
+    Uses direct event time differences when both have the same event PR, or
+    1000-point cross-event fitness score when comparing across different events.
+    Falls back to weekly mileage similarity if neither runner has PRs yet.
+    """
+    cur.execute(
+        "SELECT username, team, pr_100, pr_400, pr_1600, pr_3200, pr_5k FROM users WHERE username != ?",
+        (username,),
+    )
+    candidates = cur.fetchall()
+    if not candidates:
+        return None
+
+    event_map = [
+        ("100m", "100m"),
+        ("400m", "400m"),
+        ("1600m", "1600m (1 Mile)"),
+        ("3200m", "3200m (2 Mile)"),
+        ("5K", "5000m (5K XC)"),
+    ]
+
+    my_secs = {}
+    my_pts = {}
+    for short_k, bench_k in event_map:
+        s = parse_time_to_seconds(my_prs.get(short_k, ""))
+        if s:
+            my_secs[short_k] = s
+            my_pts[short_k] = compute_cross_event_points(bench_k, s)
+
+    my_avg_pts = (sum(my_pts.values()) / len(my_pts)) if my_pts else None
+
+    best_match = None
+    best_penalty = float("inf")
+    wk_start = get_week_start()
+
+    for c_user, c_team, c_100, c_400, c_1600, c_3200, c_5k in candidates:
+        c_raw = {"100m": c_100, "400m": c_400, "1600m": c_1600, "3200m": c_3200, "5K": c_5k}
+        c_secs = {}
+        c_pts = {}
+        for short_k, bench_k in event_map:
+            s = parse_time_to_seconds(c_raw.get(short_k, ""))
+            if s:
+                c_secs[short_k] = s
+                c_pts[short_k] = compute_cross_event_points(bench_k, s)
+
+        # Priority 1: Direct head-to-head shared event PR comparison
+        shared_events = [k for k in my_secs if k in c_secs]
+        if shared_events:
+            diffs = []
+            for k in shared_events:
+                pct_diff = abs(my_secs[k] - c_secs[k]) / max(my_secs[k], 1.0)
+                sec_diff = abs(my_secs[k] - c_secs[k])
+                diffs.append((pct_diff, sec_diff, k))
+            diffs.sort(key=lambda x: x[0])
+            closest_pct, closest_sec, best_ev = diffs[0]
+            penalty = closest_pct * 100.0
+            reason = (
+                f"Matched on **{best_ev} PR**: your `{my_prs[best_ev]}` vs. `{c_raw[best_ev]}` "
+                f"(only **{closest_sec:.1f}s** apart!)"
+            )
+        # Priority 2: Cross-event fitness equalizer (e.g., 1600m runner vs 5K or 400m runner)
+        elif my_avg_pts is not None and c_pts:
+            c_avg_pts = sum(c_pts.values()) / len(c_pts)
+            pts_gap = abs(my_avg_pts - c_avg_pts)
+            penalty = 100.0 + pts_gap
+            my_best_ev = next(iter(my_pts.keys()))
+            c_best_ev = next(iter(c_pts.keys()))
+            reason = (
+                f"Cross-event fitness match (**{round(my_avg_pts)} pts** vs. **{round(c_avg_pts)} pts**): "
+                f"your `{my_prs[my_best_ev]}` {my_best_ev} matches `{c_raw[c_best_ev]}` {c_best_ev}."
+            )
+        # Priority 3: Weekly mileage similarity fallback
+        else:
+            cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (c_user,))
+            c_wk = sum(float(x[1]) for x in cur.fetchall() if parse_run_date_safe(x[0]) >= wk_start)
+            mi_gap = abs(my_week_miles - c_wk)
+            penalty = 1000.0 + mi_gap
+            reason = (
+                f"Matched on current weekly volume (**{my_week_miles} mi** vs. **{round(c_wk, 1)} mi**). "
+                f"Add race PRs in **Shoes, PRs & Recruiting** for exact time matching!"
+            )
+
+        if penalty < best_penalty:
+            best_penalty = penalty
+            best_match = {
+                "username": c_user,
+                "team": c_team or "Independent",
+                "reason": reason,
+            }
+
+    return best_match
+
+
+# ---------------------------------------------------------
 # College Recruiting Standards Checker (NCAA D1 / D2 / D3 / NAIA)
 # ---------------------------------------------------------
 RECRUITING_STANDARDS = {
@@ -958,9 +1056,9 @@ def render_help_center(webhook_url: str = ""):
             )
 
         with h_rival:
-            st.markdown("**Cross-School Rivals & 100m vs. 1600m Equalizer**")
+            st.markdown("**Cross-School Rivals & AI Matchmaker**")
             st.markdown(
-                "- **Rivals Anywhere:** Lock in any runner on Running Rivals—whether they're on your squad or a rival school.\n"
+                "- **AI Rival Matchmaker:** Click **🤖 AI Match My Rival** to find the runner with the closest race PRs to yours—or pick any rival manually.\n"
                 "- **Negative & Positive Splits:** Build custom pacing plans for every race from `400m` to the `Marathon`."
             )
 
@@ -1649,19 +1747,46 @@ tab_rival, tab_converter, tab_log, tab_feed, tab_board, tab_gear, tab_calc = st.
 ])
 
 # ---------------------------------------------------------
-# Page 1: Rivalries (First Page)
+# Page 1: Rivalries (First Page — with AI Rival Matchmaker)
 # ---------------------------------------------------------
 with tab_rival:
     st.subheader("⚔️ Cross-Team Head-to-Head Rival Arena")
-    st.caption("Challenge ANY runner across any school, club, or team crew.")
+    st.caption("Pick any runner manually—or let AI find the runner with the closest race times to yours.")
 
     cur.execute("SELECT username, team FROM users WHERE username != ? ORDER BY username ASC", (username,))
     all_other_rows = cur.fetchall()
 
     if all_other_rows:
+        ai_bar_l, ai_bar_r = st.columns([2.4, 1.2])
+        with ai_bar_l:
+            st.markdown("**🤖 Optional AI Rival Matchmaker:** Automatically finds the runner whose PRs or fitness match yours closest.")
+        with ai_bar_r:
+            if st.button("🤖 AI Match My Rival", use_container_width=True):
+                ai_pick = ai_find_best_rival_match(
+                    cur,
+                    username,
+                    {"100m": pr_100, "400m": pr_400, "1600m": pr_1600, "3200m": pr_3200, "5K": pr_5k},
+                    week_miles,
+                )
+                if ai_pick:
+                    st.session_state["ai_suggested_rival"] = ai_pick
+                    st.session_state["rival_filter_input"] = ""
+                    st.session_state["rival_selectbox"] = f"{ai_pick['username']} ({ai_pick['team']})"
+
+        if "ai_suggested_rival" in st.session_state:
+            sug = st.session_state["ai_suggested_rival"]
+            st.info(
+                f"🤖 **AI Suggested Rival:** **{sug['username']}** ({sug['team']}) — {sug['reason']} "
+                f"Click **🔒 Lock In Rival** below if you want to make it official!"
+            )
+
         search_col, pick_col, lock_col = st.columns([1.3, 2.2, 1])
         with search_col:
-            rival_filter_txt = st.text_input("Filter by Name or School", placeholder="e.g., Ramona or Alex")
+            rival_filter_txt = st.text_input(
+                "Filter by Name or School",
+                placeholder="e.g., Ramona or Alex",
+                key="rival_filter_input",
+            )
 
         filtered_others = [
             (u, t) for u, t in all_other_rows
@@ -1674,10 +1799,19 @@ with tab_rival:
 
         option_labels = [f"{u} ({t if t else 'Independent'})" for u, t in filtered_others]
         option_usernames = [u for u, _ in filtered_others]
+
+        if "rival_selectbox" in st.session_state and st.session_state["rival_selectbox"] not in option_labels:
+            del st.session_state["rival_selectbox"]
+
         default_idx = option_usernames.index(user_rival) if user_rival in option_usernames else 0
 
         with pick_col:
-            chosen_label = st.selectbox("Select Any Runner as Your Rival", option_labels, index=default_idx)
+            chosen_label = st.selectbox(
+                "Select Any Runner as Your Rival",
+                option_labels,
+                index=default_idx,
+                key="rival_selectbox",
+            )
             chosen_rival = option_usernames[option_labels.index(chosen_label)]
 
         with lock_col:
@@ -1687,6 +1821,8 @@ with tab_rival:
                 cur.execute("UPDATE users SET rival = ? WHERE username = ?", (chosen_rival, username))
                 conn.commit()
                 safe_sync(conn)
+                if "ai_suggested_rival" in st.session_state:
+                    del st.session_state["ai_suggested_rival"]
                 st.success(f"Locked in {chosen_rival} as your rival!")
                 st.rerun()
 
