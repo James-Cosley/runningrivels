@@ -1,18 +1,19 @@
-import streamlit as st
-import sqlite3
-import hashlib
+import os
 import re
+import hashlib
 import urllib.parse
 import requests
 from datetime import datetime, timedelta
 import pandas as pd
-import os
-import libsql_experimental as libsql
 import streamlit as st
 import streamlit.components.v1 as components
+import libsql_experimental as libsql
 
+# ---------------------------------------------------------
+# 1. PAGE CONFIG (MUST BE FIRST STREAMLIT COMMAND)
+# ---------------------------------------------------------
 st.set_page_config(
-    page_title="RUNNING RIVALS",
+    page_title="Running Rivals — Daily Running Streaks, Miles & Team Leaderboard",
     page_icon="🏃",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -34,16 +35,37 @@ components.html(
     height=0,
     width=0,
 )
+
+# ---------------------------------------------------------
+# 2. TURSO CLOUD DATABASE WRAPPER (AUTOMATIC SYNC ON COMMIT)
+# ---------------------------------------------------------
+class TursoConnection:
+    def __init__(self, conn, is_cloud=False):
+        self._conn = conn
+        self._is_cloud = is_cloud
+
+    def commit(self):
+        self._conn.commit()
+        if self._is_cloud:
+            self._conn.sync()
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
 def get_db():
     url = os.getenv("TURSO_DATABASE_URL")
     token = os.getenv("TURSO_AUTH_TOKEN")
     if url and token:
-        return libsql.connect("runningrivals.db", sync_url=url, auth_token=token)
-    return libsql.connect("runningrivals.db")
-    
-st.set_page_config(page_title="RunningRivals.net", page_icon="🏃", layout="wide")
+        conn = libsql.connect("runningrivals.db", sync_url=url, auth_token=token)
+        conn.sync()
+        return TursoConnection(conn, is_cloud=True)
+    return TursoConnection(libsql.connect("runningrivals.db"), is_cloud=False)
 
-# --- ONLY TEXT IS WHITE: EVERYTHING ELSE IS BLACK / DARK BLUE ---
+
+# ---------------------------------------------------------
+# 3. ONLY TEXT IS WHITE: EVERYTHING ELSE IS BLACK / DARK BLUE
+# ---------------------------------------------------------
 st.markdown("""
 <style>
     /* Global Dark Scrollbars */
@@ -217,10 +239,8 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # --- DATABASE SETUP ---
-DB_FILE = "runningrivals.db"
-
 def init_db():
-    conn = sqlite3.connect(DB_FILE)
+    conn = get_db()
     c = conn.cursor()
     c.execute("""
         CREATE TABLE IF NOT EXISTS users (
@@ -412,7 +432,7 @@ def grab_2026_athletic_net_races(search_term):
         clean_text = re.sub(r"\s+", " ", clean_text)
 
         snippets = re.findall(r"(.{0,90}2026.{0,120}\b\d{1,2}:\d{2}(?:\.\d{1,2})?\b.{0,60})", clean_text)
-        conn = sqlite3.connect(DB_FILE)
+        conn = get_db()
         c = conn.cursor()
 
         for snip in snippets[:10]:
@@ -440,7 +460,7 @@ def grab_2026_athletic_net_races(search_term):
                     (search_term.title(), f"2026 Athletic.net ({search_term})", ev_name, raw_time, mins, ev_miles)
                 )
                 added += 1
-            except sqlite3.IntegrityError:
+            except Exception:
                 pass
 
         conn.commit()
@@ -452,7 +472,7 @@ def grab_2026_athletic_net_races(search_term):
 
 # --- BUILD RIVAL CANDIDATE POOL (FROM 2026 RACES & REGISTERED USERS) ---
 def get_rival_candidates(current_username, current_full_name):
-    conn = sqlite3.connect(DB_FILE)
+    conn = get_db()
     users_df = pd.read_sql_query("SELECT username, full_name FROM users", conn)
     runs_all = pd.read_sql_query("SELECT username, miles, minutes FROM runs", conn)
     races_2026 = pd.read_sql_query(
@@ -510,6 +530,14 @@ def go_to_page(page_name):
 # --- AUTHENTICATION VIEW ---
 if not st.session_state.logged_in_user:
     st.markdown('<div class="big-main-title">RUNNING RIVALS</div>', unsafe_allow_html=True)
+    st.markdown(
+        """
+        <p style="text-align:center; max-width:760px; margin:0 auto 1.5rem auto;">
+        <strong>Running Rivals</strong> is a daily running streak tracker, mileage log, and 2026 Athletic.net rival matcher for cross country, track, and distance runners.
+        </p>
+        """,
+        unsafe_allow_html=True,
+    )
     
     tab_login, tab_signup = st.tabs(["Sign In", "Create Account"])
     
@@ -518,7 +546,7 @@ if not st.session_state.logged_in_user:
             u_in = st.text_input("Username")
             p_in = st.text_input("Password", type="password")
             if st.form_submit_button("Sign In"):
-                conn = sqlite3.connect(DB_FILE)
+                conn = get_db()
                 c = conn.cursor()
                 c.execute("SELECT password_hash FROM users WHERE username = ?", (u_in.strip(),))
                 row = c.fetchone()
@@ -540,7 +568,7 @@ if not st.session_state.logged_in_user:
                     st.warning("Please enter both a username and password.")
                 else:
                     try:
-                        conn = sqlite3.connect(DB_FILE)
+                        conn = get_db()
                         c = conn.cursor()
                         c.execute(
                             "INSERT INTO users (username, password_hash, full_name, gems, streak_freezes, frozen_dates) VALUES (?, ?, ?, 0, 0, '')",
@@ -551,7 +579,7 @@ if not st.session_state.logged_in_user:
                         st.session_state.logged_in_user = new_u.strip()
                         st.session_state.active_page = "🏠 Front Page"
                         st.rerun()
-                    except sqlite3.IntegrityError:
+                    except Exception:
                         st.error("Username already taken.")
     st.stop()
 
@@ -560,7 +588,7 @@ user = st.session_state.logged_in_user
 today_str = datetime.today().strftime("%Y-%m-%d")
 yesterday_str = (datetime.today() - timedelta(days=1)).strftime("%Y-%m-%d")
 
-conn = sqlite3.connect(DB_FILE)
+conn = get_db()
 user_row = conn.execute(
     "SELECT full_name, gems, streak_freezes, frozen_dates, selected_rival FROM users WHERE username = ?",
     (user,)
@@ -625,7 +653,6 @@ page = st.session_state.active_page
 if page == "🏠 Front Page":
     st.markdown('<div class="big-main-title">RUNNING RIVALS</div>', unsafe_allow_html=True)
 
-    # Top Row: 3 Main Interactive Widgets (Streak, Log a Run, Find a Rival)
     w1, w2, w3 = st.columns(3)
 
     with w1:
@@ -699,7 +726,7 @@ elif page == "⚔️ Find a Rival":
             """, unsafe_allow_html=True)
             chosen_rival = st.selectbox("Select a Rival:", rivals_df["Rival Name"].tolist())
             if st.button("Lock In Selected Rival", use_container_width=True):
-                conn = sqlite3.connect(DB_FILE)
+                conn = get_db()
                 conn.execute("UPDATE users SET selected_rival = ? WHERE username = ?", (chosen_rival, user))
                 conn.commit()
                 conn.close()
@@ -719,7 +746,7 @@ elif page == "⚔️ Find a Rival":
                 best_row = rivals_df.sort_values(by="pace_gap", ascending=True).iloc[0]
                 ai_picked_name = best_row["Rival Name"]
 
-                conn = sqlite3.connect(DB_FILE)
+                conn = get_db()
                 conn.execute("UPDATE users SET selected_rival = ? WHERE username = ?", (ai_picked_name, user))
                 conn.commit()
                 conn.close()
@@ -781,7 +808,7 @@ elif page == "📝 Log a Run & Training Weeks":
 
         if st.form_submit_button("Save Run & Extend Streak"):
             wk = get_week_id_from_date(r_date)
-            conn = sqlite3.connect(DB_FILE)
+            conn = get_db()
             conn.execute(
                 """INSERT INTO runs (username, run_date, miles, minutes, run_type, race_name, source, week_id)
                    VALUES (?, ?, ?, ?, ?, ?, 'Training Log', ?)""",
@@ -794,7 +821,7 @@ elif page == "📝 Log a Run & Training Weeks":
 
     st.divider()
     st.subheader("🏆 Training Weeks Leaderboard (Total Weeks, Minutes & Miles)")
-    conn = sqlite3.connect(DB_FILE)
+    conn = get_db()
     all_users_df = pd.read_sql_query("SELECT username, full_name FROM users", conn)
     all_runs_df = pd.read_sql_query("SELECT username, run_date, miles, minutes, run_type, race_name, week_id FROM runs", conn)
     conn.close()
@@ -869,7 +896,7 @@ elif page == "🏅 2026 Athletic.net Leaderboard":
                 if not r26_meet.strip() or not parsed_mins:
                     st.error("Enter a meet name and valid time like 4:42.10 or 17:45.")
                 else:
-                    conn = sqlite3.connect(DB_FILE)
+                    conn = get_db()
                     try:
                         conn.execute(
                             """INSERT INTO athletic_2026_races (athlete_name, meet_name, event_name, finish_time, minutes, miles, race_year)
@@ -878,12 +905,12 @@ elif page == "🏅 2026 Athletic.net Leaderboard":
                         )
                         conn.commit()
                         st.success("2026 race added to the leaderboard!")
-                    except sqlite3.IntegrityError:
+                    except Exception:
                         st.warning("This exact 2026 race entry is already on the leaderboard.")
                     conn.close()
                     st.rerun()
 
-    conn = sqlite3.connect(DB_FILE)
+    conn = get_db()
     races_2026_df = pd.read_sql_query(
         "SELECT athlete_name, meet_name, event_name, finish_time, minutes, miles FROM athletic_2026_races WHERE race_year = 2026",
         conn
@@ -924,7 +951,7 @@ elif page == "🎯 Daily Challenges & Streak":
             b1, b2 = st.columns(2)
             with b1:
                 if st.button("✅ Complete Standard Challenge (+5 Gems)"):
-                    conn = sqlite3.connect(DB_FILE)
+                    conn = get_db()
                     conn.execute(
                         "INSERT INTO challenge_logs (username, challenge_date, status, gems_earned) VALUES (?, ?, 'completed_standard', 5)",
                         (user, today_str)
@@ -936,7 +963,7 @@ elif page == "🎯 Daily Challenges & Streak":
 
             with b2:
                 if st.button("🎲 Go Double or Nothing (10 Gems or 0!)"):
-                    conn = sqlite3.connect(DB_FILE)
+                    conn = get_db()
                     conn.execute(
                         "INSERT INTO challenge_logs (username, challenge_date, status, gems_earned) VALUES (?, ?, 'double_or_nothing_active', 0)",
                         (user, today_str)
@@ -959,7 +986,7 @@ elif page == "🎯 Daily Challenges & Streak":
                 d1, d2 = st.columns(2)
                 with d1:
                     if st.button("🏆 I Completed the Harder Challenge! (+10 Gems)"):
-                        conn = sqlite3.connect(DB_FILE)
+                        conn = get_db()
                         conn.execute(
                             "UPDATE challenge_logs SET status = 'completed_double', gems_earned = 10 WHERE id = ?",
                             (today_challenge_row[0],)
@@ -970,7 +997,7 @@ elif page == "🎯 Daily Challenges & Streak":
                         st.rerun()
                 with d2:
                     if st.button("💀 Failed / Forfeit Challenge (0 Gems)"):
-                        conn = sqlite3.connect(DB_FILE)
+                        conn = get_db()
                         conn.execute(
                             "UPDATE challenge_logs SET status = 'failed_double', gems_earned = 0 WHERE id = ?",
                             (today_challenge_row[0],)
@@ -999,7 +1026,7 @@ elif page == "🎯 Daily Challenges & Streak":
 
         if st.button("🧊 Buy Streak Freeze (15 Gems)"):
             if user_gems >= 15:
-                conn = sqlite3.connect(DB_FILE)
+                conn = get_db()
                 conn.execute(
                     "UPDATE users SET gems = gems - 15, streak_freezes = streak_freezes + 1 WHERE username = ?",
                     (user,)
@@ -1018,7 +1045,7 @@ elif page == "🎯 Daily Challenges & Streak":
                 if streak_freezes > 0:
                     frozen_set.add(yesterday_str)
                     new_csv = ",".join(sorted(frozen_set))
-                    conn = sqlite3.connect(DB_FILE)
+                    conn = get_db()
                     conn.execute(
                         "UPDATE users SET streak_freezes = streak_freezes - 1, frozen_dates = ? WHERE username = ?",
                         (new_csv, user)
