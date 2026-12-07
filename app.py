@@ -1699,7 +1699,7 @@ if not st.session_state["user"]:
                     f"### Selected Rival: **[{matched['username']}]({profile_link})** ({matched['school']})\n"
                     f"{matched['reason']}"
                 )
-
+                
                 st.markdown(
                     """
                     <div class="signin-link-box">
