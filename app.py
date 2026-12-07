@@ -16,7 +16,7 @@ except ImportError:
     HAS_PIL = False
 
 st.set_page_config(
-    page_title="Running Rivals | VDOT, GAP Splits, Streaks & XC Leaderboards",
+    page_title="Running Rivals | Cross-Event Showdowns, VDOT & XC Leaderboards",
     page_icon="🏃",
     layout="wide",
 )
@@ -59,7 +59,9 @@ def init_db():
             rival TEXT DEFAULT '',
             weekly_goal REAL DEFAULT 25.0,
             goal_race_name TEXT DEFAULT '',
-            goal_race_date TEXT DEFAULT ''
+            goal_race_date TEXT DEFAULT '',
+            pr_100 TEXT DEFAULT '',
+            pr_400 TEXT DEFAULT ''
         )
     """)
     cur.execute("""
@@ -117,6 +119,8 @@ def init_db():
         "ALTER TABLE users ADD COLUMN weekly_goal REAL DEFAULT 25.0",
         "ALTER TABLE users ADD COLUMN goal_race_name TEXT DEFAULT ''",
         "ALTER TABLE users ADD COLUMN goal_race_date TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN pr_100 TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN pr_400 TEXT DEFAULT ''",
         "ALTER TABLE runs ADD COLUMN shoe TEXT DEFAULT ''",
         "ALTER TABLE runs ADD COLUMN start_lat REAL DEFAULT NULL",
         "ALTER TABLE runs ADD COLUMN start_lon REAL DEFAULT NULL",
@@ -163,10 +167,14 @@ def calculate_streak(dates_list) -> int:
 
 
 def parse_time_to_seconds(time_str: str):
-    if not time_str or ":" not in str(time_str):
+    if not time_str:
         return None
+    s = str(time_str).strip().lower().rstrip("s")
     try:
-        parts = [float(p) for p in str(time_str).strip().split(":")]
+        if ":" not in s:
+            val = float(s)
+            return val if val > 0 else None
+        parts = [float(p) for p in s.split(":")]
         if len(parts) == 2:
             return parts[0] * 60.0 + parts[1]
         if len(parts) == 3:
@@ -191,7 +199,78 @@ def format_seconds_to_pace(sec: float, include_hundredths: bool = False) -> str:
 
 
 # ---------------------------------------------------------
-# AdSense Display Slot Helper (Activate Once Approved)
+# Cross-Event & Course Performance Converter Engine
+# (Allows 100m Sprinters vs. 1600m/5K Distance Runners)
+# ---------------------------------------------------------
+# Benchmark reference times (World/Elite standard = 1000 pts, solid HS varsity = ~650-750 pts)
+EVENT_BENCHMARKS = {
+    "100m": {"meters": 100.0, "elite_sec": 9.80, "dev_sec": 13.80},
+    "200m": {"meters": 200.0, "elite_sec": 19.80, "dev_sec": 28.50},
+    "400m": {"meters": 400.0, "elite_sec": 44.00, "dev_sec": 65.00},
+    "800m": {"meters": 800.0, "elite_sec": 102.00, "dev_sec": 160.00},
+    "1600m (1 Mile)": {"meters": 1609.34, "elite_sec": 225.00, "dev_sec": 365.00},
+    "3200m (2 Mile)": {"meters": 3218.69, "elite_sec": 485.00, "dev_sec": 800.00},
+    "5000m (5K XC)": {"meters": 5000.0, "elite_sec": 775.00, "dev_sec": 1320.00},
+}
+
+
+def compute_cross_event_points(event_name: str, time_sec: float) -> float:
+    """
+    Computes an objective 0-1100 performance score across both sprints (100m-400m)
+    and distance events (800m-5K) using quadratic IAAF-style scoring curves.
+    """
+    ref = EVENT_BENCHMARKS[event_name]
+    elite = ref["elite_sec"]
+    dev = ref["dev_sec"]
+    # Quadratic point curve calibrated so elite = 1000 pts and dev = 500 pts
+    # Points = 1000 * ((zero_sec - time_sec) / (zero_sec - elite))^2
+    # Solving for zero_sec where dev gives 500 pts:
+    ratio = math.sqrt(0.5)  # ~0.7071
+    zero_sec = (dev - ratio * elite) / (1.0 - ratio)
+    if time_sec >= zero_sec:
+        return 0.0
+    pts = 1000.0 * (((zero_sec - time_sec) / (zero_sec - elite)) ** 2)
+    return round(max(pts, 0.0), 1)
+
+
+def convert_points_to_event_seconds(points: float, target_event: str) -> float:
+    ref = EVENT_BENCHMARKS[target_event]
+    elite = ref["elite_sec"]
+    dev = ref["dev_sec"]
+    ratio = math.sqrt(0.5)
+    zero_sec = (dev - ratio * elite) / (1.0 - ratio)
+    if points <= 0:
+        return zero_sec
+    frac = math.sqrt(points / 1000.0)
+    return zero_sec - frac * (zero_sec - elite)
+
+
+def convert_course_performance(
+    dist_a_mi: float,
+    time_a_sec: float,
+    elev_a_ft: float,
+    dist_b_mi: float,
+    elev_b_ft: float,
+) -> float:
+    """
+    Converts a performance on Course A (with distance & elevation gain) into an
+    equivalent flat-adjusted time on Course B using grade-adjusted pace + Riegel scaling.
+    """
+    # Step 1: Convert Course A to flat-equivalent seconds (~12 sec/mi per 100 ft/mi climb)
+    climb_rate_a = elev_a_ft / max(dist_a_mi, 0.05)
+    flat_sec_a = max(time_a_sec - dist_a_mi * (climb_rate_a / 100.0) * 12.0, dist_a_mi * 180.0)
+
+    # Step 2: Scale distance from Course A to Course B using Riegel exponent 1.06
+    flat_sec_b = flat_sec_a * ((max(dist_b_mi, 0.05) / max(dist_a_mi, 0.05)) ** 1.06)
+
+    # Step 3: Add Course B hill penalty back on
+    climb_rate_b = elev_b_ft / max(dist_b_mi, 0.05)
+    total_sec_b = flat_sec_b + dist_b_mi * (climb_rate_b / 100.0) * 12.0
+    return total_sec_b
+
+
+# ---------------------------------------------------------
+# AdSense Display Slot Helper
 # ---------------------------------------------------------
 def render_adsense_slot(ad_slot_id: str = ""):
     if not ad_slot_id:
@@ -458,11 +537,11 @@ def find_matched_course_comparison(my_runs, new_miles, new_minutes, s_lat, s_lon
 def render_help_center(webhook_url: str = ""):
     with st.popover("❓ Help & Watch Setup", use_container_width=False):
         st.markdown("### Running Rivals Help Center")
-        h_watch, h_shortcut, h_garmin, h_vdot = st.tabs([
+        h_watch, h_shortcut, h_garmin, h_rival = st.tabs([
             "⌚ Apple Watch",
             "📱 Free Shortcut",
             "🏃 Garmin & GAP",
-            "👑 Crowns & VDOT",
+            "⚔️ Cross-Event Rivals",
         ])
 
         with h_watch:
@@ -501,12 +580,11 @@ def render_help_center(webhook_url: str = ""):
                 "- **Grade-Adjusted Pace (GAP):** Automatically estimates your flat-ground equivalent pace based on feet climbed."
             )
 
-        with h_vdot:
-            st.markdown("**Weekly Crowns, RPE & VDOT Zones**")
+        with h_rival:
+            st.markdown("**100m Sprinter vs. 1600m Runner & Course Converter**")
             st.markdown(
-                "- **👑 Weekly Crown:** Automatically awarded to the #1 weekly mileage leader in your Team Crew.\n"
-                "- **Recovery Guard:** Logging 3+ consecutive `8–10 RPE` hard days triggers an automatic recovery reminder.\n"
-                "- **Shareable Crew Link:** Share `https://runningrivels.com/?crew=YOUR_CREW` in your team chat."
+                "- **Cross-Event Equalizer:** Converts any sprint (`100m`, `200m`, `400m`) or distance mark (`800m` to `5K`) into an objective **Performance Score** so sprinters and milers can compete head-to-head.\n"
+                "- **Course-to-Course Converter:** Adjusts for distance and elevation gain (`~12 sec/mi` per `100 ft/mi` climbed) so runners on hilly trails and flat tracks can compare efforts fairly."
             )
 
 
@@ -775,7 +853,7 @@ st.markdown(
 hdr_left, hdr_right = st.columns([4, 1.3])
 with hdr_left:
     st.title("🏃 RUNNING RIVALS")
-    st.caption("Free VDOT & GAP Paces • Course-Matched GPX Splits • Weekly Crowns • XC Dual Meets")
+    st.caption("Head-to-Head Rivalries • 100m-to-5K Event Equalizer • Course Converter • VDOT & GPX Splits")
 with hdr_right:
     st.write("")
     active_webhook = ""
@@ -891,11 +969,12 @@ conn = get_db(sync_first=True)
 cur = conn.cursor()
 
 cur.execute(
-    "SELECT team, pr_1600, pr_3200, pr_5k, rival, weekly_goal, goal_race_name, goal_race_date FROM users WHERE username = ?",
+    "SELECT team, pr_1600, pr_3200, pr_5k, rival, weekly_goal, goal_race_name, goal_race_date, pr_100, pr_400 "
+    "FROM users WHERE username = ?",
     (username,),
 )
-user_profile = cur.fetchone() or ("", "", "", "", "", 25.0, "", "")
-user_team, pr_1600, pr_3200, pr_5k, user_rival, weekly_goal, goal_race_name, goal_race_date = user_profile
+user_profile = cur.fetchone() or ("", "", "", "", "", 25.0, "", "", "", "")
+user_team, pr_1600, pr_3200, pr_5k, user_rival, weekly_goal, goal_race_name, goal_race_date, pr_100, pr_400 = user_profile
 weekly_goal = float(weekly_goal) if weekly_goal else 25.0
 
 cur.execute(
@@ -921,6 +1000,24 @@ week_miles = round(
     ),
     1,
 )
+
+# Check if user has a locked rival and compute live weekly showdown stats
+rival_week_miles = 0.0
+rival_total_miles = 0.0
+rival_streak = 0
+if user_rival:
+    cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (user_rival,))
+    riv_runs_all = cur.fetchall()
+    rival_total_miles = round(sum(float(x[1]) for x in riv_runs_all), 1)
+    rival_streak = calculate_streak([x[0] for x in riv_runs_all])
+    rival_week_miles = round(
+        sum(
+            float(x[1])
+            for x in riv_runs_all
+            if datetime.strptime(str(x[0])[:10], "%Y-%m-%d").date() >= week_start
+        ),
+        1,
+    )
 
 has_weekly_crown = False
 crew_weekly_leader = ""
@@ -949,6 +1046,29 @@ with top_r:
     if st.button("Sign Out"):
         st.session_state["user"] = None
         st.rerun()
+
+# ---------------------------------------------------------
+# Live Top-of-Dashboard Rival Tug-of-War & Overtake Alert
+# ---------------------------------------------------------
+if user_rival:
+    diff_wk = round(week_miles - rival_week_miles, 1)
+    combined_wk = max(week_miles + rival_week_miles, 0.1)
+    my_share = min(max(week_miles / combined_wk, 0.05), 0.95) if (week_miles > 0 or rival_week_miles > 0) else 0.5
+
+    if diff_wk < 0:
+        st.error(
+            f"🚨 **RIVAL OVERTAKE ALERT:** **{user_rival}** leads this week's mileage showdown "
+            f"**{rival_week_miles} mi** to **{week_miles} mi** (`+{abs(diff_wk)} mi` ahead)—log a run to reclaim the lead!"
+        )
+    elif diff_wk > 0:
+        st.success(
+            f"⚔️ **WEEKLY RIVAL SHOWDOWN:** You lead **{user_rival}** **{week_miles} mi** to **{rival_week_miles} mi** "
+            f"(`+{diff_wk} mi` ahead this week)!"
+        )
+    else:
+        st.info(f"⚔️ **WEEKLY RIVAL SHOWDOWN:** Dead heat with **{user_rival}** at **{week_miles} mi** each this week!")
+
+    st.progress(my_share, text=f"Weekly Rivalry Tug-of-War: {username} ({week_miles} mi) vs. {user_rival} ({rival_week_miles} mi)")
 
 if len(my_runs) >= 3:
     last_three_rpe = [int(r[10] or 5) for r in my_runs[:3]]
@@ -984,17 +1104,302 @@ st.progress(prog_pct, text=f"Weekly Mileage Goal Progress: {int(prog_pct * 100)}
 # Uncomment and insert your AdSense ad unit ID once AdSense flips to 'Ready':
 # render_adsense_slot("YOUR_AD_SLOT_ID")
 
-tab_log, tab_feed, tab_board, tab_rival, tab_gear, tab_calc = st.tabs([
+tab_rival, tab_log, tab_feed, tab_board, tab_gear, tab_calc = st.tabs([
+    "⚔️ Rivalry Arena & Converter",
     "⌚ Log / Import Run",
     "👊 Crew Activity & Kudos",
     "🏆 Leaderboard & Crew Challenge",
-    "⚔️ Head-to-Head Rival",
     "👟 Shoes, PRs & Taper",
     "📈 VDOT, Timer & Warm-Up",
 ])
 
 # ---------------------------------------------------------
-# Tab 1: Log Run + Elevation GAP GPX Importer & Webhook
+# Tab 1: Rivalry Arena, Cross-Event Equalizer & Course Converter
+# ---------------------------------------------------------
+with tab_rival:
+    st.subheader("⚔️ Head-to-Head Rival Arena")
+    cur.execute("SELECT username FROM users WHERE username != ?", (username,))
+    other_runners = [r[0] for r in cur.fetchall()]
+
+    if other_runners:
+        default_idx = other_runners.index(user_rival) if user_rival in other_runners else 0
+        sel_col, btn_col = st.columns([3, 1])
+        with sel_col:
+            chosen_rival = st.selectbox("Select Your Rival", other_runners, index=default_idx)
+        with btn_col:
+            st.write("")
+            st.write("")
+            if st.button("🔒 Lock In Rival", use_container_width=True):
+                cur.execute("UPDATE users SET rival = ? WHERE username = ?", (chosen_rival, username))
+                conn.commit()
+                safe_sync(conn)
+                st.success(f"Locked in {chosen_rival} as your rival!")
+                st.rerun()
+
+        cur.execute(
+            "SELECT team, pr_1600, pr_3200, pr_5k, pr_100, pr_400 FROM users WHERE username = ?",
+            (chosen_rival,),
+        )
+        riv_prof = cur.fetchone() or ("", "", "", "", "", "")
+        riv_team, riv_1600, riv_3200, riv_5k, riv_100, riv_400 = riv_prof
+
+        cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (chosen_rival,))
+        r_runs = cur.fetchall()
+        r_miles = round(sum(float(x[1]) for x in r_runs), 1)
+        r_wk_miles = round(
+            sum(float(x[1]) for x in r_runs if datetime.strptime(str(x[0])[:10], "%Y-%m-%d").date() >= week_start),
+            1,
+        )
+        r_streak = calculate_streak([x[0] for x in r_runs])
+
+        c_me, c_them = st.columns(2)
+        with c_me:
+            st.info(
+                f"### {username} (You)\n"
+                f"- **This Week:** {week_miles} mi\n"
+                f"- **Lifetime Miles:** {total_miles} mi\n"
+                f"- **Active Streak:** {streak_days} days"
+            )
+        with c_them:
+            st.warning(
+                f"### {chosen_rival} ({riv_team or 'Rival'})\n"
+                f"- **This Week:** {r_wk_miles} mi\n"
+                f"- **Lifetime Miles:** {r_miles} mi\n"
+                f"- **Active Streak:** {r_streak} days"
+            )
+
+        # Tale of the Tape PR & VDOT Comparison Table
+        st.markdown("**📊 Tale of the Tape — Head-to-Head PR Comparison**")
+        tape_rows = []
+        pr_pairs = [
+            ("100m Dash", pr_100, riv_100),
+            ("400m Dash", pr_400, riv_400),
+            ("1600m (1 Mile)", pr_1600, riv_1600),
+            ("3200m (2 Mile)", pr_3200, riv_3200),
+            ("5K Cross Country", pr_5k, riv_5k),
+        ]
+        for ev_lbl, my_mark, riv_mark in pr_pairs:
+            s_me = parse_time_to_seconds(my_mark)
+            s_riv = parse_time_to_seconds(riv_mark)
+            if s_me and s_riv:
+                adv = f"👑 {username}" if s_me < s_riv else (f"👑 {chosen_rival}" if s_riv < s_me else "Tie")
+            elif s_me:
+                adv = f"👑 {username}"
+            elif s_riv:
+                adv = f"👑 {chosen_rival}"
+            else:
+                adv = "-"
+            tape_rows.append({
+                "Event": ev_lbl,
+                username: my_mark or "—",
+                chosen_rival: riv_mark or "—",
+                "Advantage": adv,
+            })
+        st.dataframe(pd.DataFrame(tape_rows), use_container_width=True, hide_index=True)
+
+        # One-Tap Rival Gauntlet Challenges
+        st.markdown("**🔥 Throw Down the Gauntlet (One-Tap Challenges)**")
+        g1, g2, g3 = st.columns(3)
+        challenge_to_send = None
+        with g1:
+            if st.button("🔥 Streak Survival", use_container_width=True):
+                challenge_to_send = f"GAUNTLET: First one to miss a daily run this week loses! ({username} vs {chosen_rival})"
+        with g2:
+            if st.button("⚡ Weekend Long Run", use_container_width=True):
+                challenge_to_send = f"GAUNTLET: Beat my weekly mileage ({week_miles} mi) before Sunday night!"
+        with g3:
+            if st.button("⚖️ Cross-Event Showdown", use_container_width=True):
+                challenge_to_send = f"GAUNTLET: Check the Cross-Event Converter—let's see whose PR scores higher!"
+
+        if challenge_to_send:
+            cur.execute(
+                "INSERT INTO nudges (sender, receiver, message, created_at) VALUES (?, ?, ?, ?)",
+                (username, chosen_rival, challenge_to_send, datetime.now().strftime("%Y-%m-%d %H:%M")),
+            )
+            conn.commit()
+            safe_sync(conn)
+            st.success(f"Challenge sent to {chosen_rival}!")
+
+        with st.form("nudge_form"):
+            nudge_msg = st.text_input("Custom Rival Trash-Talk / Nudge", value=f"Just logged my miles—your move, {chosen_rival}!")
+            if st.form_submit_button("Send Nudge"):
+                cur.execute(
+                    "INSERT INTO nudges (sender, receiver, message, created_at) VALUES (?, ?, ?, ?)",
+                    (username, chosen_rival, nudge_msg.strip(), datetime.now().strftime("%Y-%m-%d %H:%M")),
+                )
+                conn.commit()
+                safe_sync(conn)
+                st.success(f"Nudge sent to {chosen_rival}!")
+
+        story_bytes = generate_story_card_png(
+            "RUNNING RIVALS",
+            f"{username} vs. {chosen_rival}",
+            [
+                (f"{username} — This Week / Lifetime", f"{week_miles} mi wk  |  {total_miles} mi total ({streak_days}d streak)"),
+                (f"{chosen_rival} — This Week / Lifetime", f"{r_wk_miles} mi wk  |  {r_miles} mi total ({r_streak}d streak)"),
+                ("Team Crew", user_team or "Independent"),
+            ],
+        )
+        if story_bytes:
+            st.download_button(
+                label="📸 Download Rivalry Showdown Story Card (PNG)",
+                data=story_bytes,
+                file_name=f"running_rivals_{username}_vs_{chosen_rival}.png",
+                mime="image/png",
+            )
+    else:
+        st.info("Invite a teammate or sprinter friend to create an account so you can lock them in as your rival!")
+
+    cur.execute(
+        "SELECT sender, message, created_at FROM nudges WHERE receiver = ? ORDER BY id DESC LIMIT 10",
+        (username,),
+    )
+    incoming_nudges = cur.fetchall()
+    if incoming_nudges:
+        st.divider()
+        st.subheader("📩 Incoming Rival Challenges & Nudges")
+        for sender, msg, ts in incoming_nudges:
+            st.write(f"**{sender}** ({ts}): _{msg}_")
+
+    st.divider()
+    # ---------------------------------------------------------
+    # Cross-Event & Course Performance Converter
+    # ---------------------------------------------------------
+    st.subheader("⚖️ Cross-Event & Course Performance Converter")
+    st.caption(
+        "Compete fairly across different track distances (e.g., 100m sprinter vs. 1600m miler) "
+        "or adjust times between flat tracks and hilly cross country courses."
+    )
+
+    conv_event_tab, conv_course_tab, hof_tab = st.tabs([
+        "⚡ 100m Sprinter vs. 1600m / 5K Equalizer",
+        "⛰️ Course-to-Course Difficulty Converter",
+        "🏛️ Live Rivalry Hall of Fame",
+    ])
+
+    with conv_event_tab:
+        ec1, ec2 = st.columns(2)
+        event_names = list(EVENT_BENCHMARKS.keys())
+
+        with ec1:
+            st.markdown(f"**Runner A ({username})**")
+            ev_a = st.selectbox("Runner A Event", event_names, index=4, key="ev_a")
+            default_a = pr_1600 if pr_1600 else "4:45"
+            time_a_str = st.text_input("Runner A Time (e.g. 11.40 or 4:45)", value=default_a, key="t_a")
+
+        with ec2:
+            rival_label_box = user_rival if user_rival else "Rival"
+            st.markdown(f"**Runner B ({rival_label_box})**")
+            ev_b = st.selectbox("Runner B Event", event_names, index=0, key="ev_b")
+            time_b_str = st.text_input("Runner B Time (e.g. 11.35 or 17:30)", value="11.45", key="t_b")
+
+        sec_a = parse_time_to_seconds(time_a_str)
+        sec_b = parse_time_to_seconds(time_b_str)
+
+        if sec_a and sec_b:
+            pts_a = compute_cross_event_points(ev_a, sec_a)
+            pts_b = compute_cross_event_points(ev_b, sec_b)
+
+            equiv_a_in_b = convert_points_to_event_seconds(pts_a, ev_b)
+            equiv_b_in_a = convert_points_to_event_seconds(pts_b, ev_a)
+
+            m_a, m_b = st.columns(2)
+            m_a.metric(
+                f"{username} Performance Score ({ev_a})",
+                f"{pts_a} pts",
+                delta=f"Equals {format_seconds_to_pace(equiv_a_in_b, True)} in {ev_b}",
+            )
+            m_b.metric(
+                f"{rival_label_box} Performance Score ({ev_b})",
+                f"{pts_b} pts",
+                delta=f"Equals {format_seconds_to_pace(equiv_b_in_a, True)} in {ev_a}",
+            )
+
+            if pts_a > pts_b:
+                st.success(
+                    f"🏆 **{username}** wins the cross-event matchup by **{round(pts_a - pts_b, 1)} points**! "
+                    f"({username}'s `{time_a_str}` {ev_a} equals **`{format_seconds_to_pace(equiv_a_in_b, True)}`** in the {ev_b})."
+                )
+            elif pts_b > pts_a:
+                st.warning(
+                    f"🏆 **{rival_label_box}** wins the cross-event matchup by **{round(pts_b - pts_a, 1)} points**! "
+                    f"({rival_label_box}'s `{time_b_str}` {ev_b} equals **`{format_seconds_to_pace(equiv_b_in_a, True)}`** in the {ev_a})."
+                )
+            else:
+                st.info("Exact cross-event tie!")
+
+            # Full conversion table for Runner A across all distances
+            with st.expander(f"See {username}'s Exact Equivalent Marks Across All Events ({pts_a} pts)"):
+                conv_rows = []
+                for e_name in event_names:
+                    eq_s = convert_points_to_event_seconds(pts_a, e_name)
+                    conv_rows.append({
+                        "Event": e_name,
+                        "Equivalent Mark": format_seconds_to_pace(eq_s, True),
+                    })
+                st.dataframe(pd.DataFrame(conv_rows), use_container_width=True, hide_index=True)
+        else:
+            st.info("Enter valid times for both runners (for example `11.40` for 100m or `4:45` for 1600m).")
+
+    with conv_course_tab:
+        st.caption(
+            "Ran a hilly 3.1-mile XC course while your rival ran a flat 3.0-mile loop? "
+            "Convert Course A into an exact equivalent time on Course B."
+        )
+        cc1, cc2 = st.columns(2)
+        with cc1:
+            st.markdown("**Course A (Your Course)**")
+            dist_a = st.number_input("Course A Distance (miles)", min_value=0.1, max_value=50.0, value=3.10, step=0.05)
+            elev_a = st.number_input("Course A Elevation Gain (feet)", min_value=0.0, max_value=10000.0, value=420.0, step=10.0)
+            c_time_a = st.text_input("Your Time on Course A (MM:SS)", value="18:45")
+        with cc2:
+            st.markdown("**Course B (Rival's Course)**")
+            dist_b = st.number_input("Course B Distance (miles)", min_value=0.1, max_value=50.0, value=3.00, step=0.05)
+            elev_b = st.number_input("Course B Elevation Gain (feet)", min_value=0.0, max_value=10000.0, value=60.0, step=10.0)
+            c_time_b = st.text_input("Rival's Time on Course B (MM:SS)", value="17:35")
+
+        sec_ca = parse_time_to_seconds(c_time_a)
+        sec_cb = parse_time_to_seconds(c_time_b)
+        if sec_ca and sec_cb:
+            converted_a_on_b = convert_course_performance(dist_a, sec_ca, elev_a, dist_b, elev_b)
+            diff_course_sec = round(sec_cb - converted_a_on_b, 1)
+
+            st.metric(
+                f"Your Course A Effort Converted to Course B ({dist_b} mi, +{int(elev_b)} ft)",
+                format_seconds_to_pace(converted_a_on_b),
+                delta=f"{abs(diff_course_sec)}s {'faster' if diff_course_sec > 0 else 'slower'} than Rival's {c_time_b}",
+            )
+
+    with hof_tab:
+        st.markdown("**🏛️ Closest Active Weekly Rivalries Across Running Rivals**")
+        cur.execute("SELECT username, rival, team FROM users WHERE rival != ''")
+        rival_pairs = cur.fetchall()
+        hof_rows = []
+        seen_pairs = set()
+        for u1, u2, tm1 in rival_pairs:
+            pair_key = tuple(sorted([u1, u2]))
+            if pair_key in seen_pairs:
+                continue
+            seen_pairs.add(pair_key)
+
+            cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (u1,))
+            w1 = round(sum(float(x[1]) for x in cur.fetchall() if datetime.strptime(str(x[0])[:10], "%Y-%m-%d").date() >= week_start), 1)
+            cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (u2,))
+            w2 = round(sum(float(x[1]) for x in cur.fetchall() if datetime.strptime(str(x[0])[:10], "%Y-%m-%d").date() >= week_start), 1)
+
+            hof_rows.append({
+                "Matchup": f"{u1} vs. {u2}",
+                "Crew": tm1 or "Open",
+                "Weekly Score": f"{w1} mi – {w2} mi",
+                "Margin": f"{round(abs(w1 - w2), 1)} mi",
+            })
+        if hof_rows:
+            st.dataframe(pd.DataFrame(hof_rows), use_container_width=True, hide_index=True)
+        else:
+            st.info("Lock in a rival above to appear on the Rivalry Hall of Fame!")
+
+# ---------------------------------------------------------
+# Tab 2: Log Run + Elevation GAP GPX Importer & Webhook
 # ---------------------------------------------------------
 with tab_log:
     col_import, col_form = st.columns([1.05, 1])
@@ -1129,7 +1534,7 @@ with tab_log:
                 st.rerun()
 
 # ---------------------------------------------------------
-# Tab 2: Recent Crew Activity Feed & One-Tap Kudos
+# Tab 3: Recent Crew Activity Feed & One-Tap Kudos
 # ---------------------------------------------------------
 with tab_feed:
     st.subheader("👊 Recent Crew & Community Runs")
@@ -1178,7 +1583,7 @@ with tab_feed:
         st.info("No runs logged yet. Log a run to start the activity feed!")
 
 # ---------------------------------------------------------
-# Tab 3: Leaderboard, Crew Collective Goal & XC Dual Meet
+# Tab 4: Leaderboard, Crew Collective Goal & XC Dual Meet
 # ---------------------------------------------------------
 with tab_board:
     if user_team:
@@ -1295,83 +1700,13 @@ with tab_board:
             st.info("Once two different Team Crews join and enter 5K PRs, run a live cross country dual meet here!")
 
 # ---------------------------------------------------------
-# Tab 4: Head-to-Head Rival, Nudges & Story Card Export
-# ---------------------------------------------------------
-with tab_rival:
-    st.subheader("⚔️ Head-to-Head Rival Matchup")
-    cur.execute("SELECT username FROM users WHERE username != ?", (username,))
-    other_runners = [r[0] for r in cur.fetchall()]
-
-    if other_runners:
-        default_idx = other_runners.index(user_rival) if user_rival in other_runners else 0
-        chosen_rival = st.selectbox("Select Your Rival", other_runners, index=default_idx)
-        if st.button("Lock In Rival"):
-            cur.execute("UPDATE users SET rival = ? WHERE username = ?", (chosen_rival, username))
-            conn.commit()
-            safe_sync(conn)
-            st.success(f"Locked in {chosen_rival} as your rival!")
-            st.rerun()
-
-        cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (chosen_rival,))
-        r_runs = cur.fetchall()
-        r_miles = round(sum(float(x[1]) for x in r_runs), 1)
-        r_streak = calculate_streak([x[0] for x in r_runs])
-
-        c_me, c_them = st.columns(2)
-        with c_me:
-            st.info(f"**{username} (You)**\n\n- Total Miles: **{total_miles} mi**\n- Active Streak: **{streak_days} days**")
-        with c_them:
-            st.warning(f"**{chosen_rival} (Rival)**\n\n- Total Miles: **{r_miles} mi**\n- Active Streak: **{r_streak} days**")
-
-        story_bytes = generate_story_card_png(
-            "RUNNING RIVALS",
-            f"{username} vs. {chosen_rival}",
-            [
-                (f"{username} — Total Mileage", f"{total_miles} miles ({streak_days}-day streak)"),
-                (f"{chosen_rival} — Total Mileage", f"{r_miles} miles ({r_streak}-day streak)"),
-                ("Team Crew", user_team or "Independent"),
-            ],
-        )
-        if story_bytes:
-            st.download_button(
-                label="📸 Download Instagram/TikTok Story Card (PNG)",
-                data=story_bytes,
-                file_name=f"running_rivals_{username}_vs_{chosen_rival}.png",
-                mime="image/png",
-            )
-
-        with st.form("nudge_form"):
-            nudge_msg = st.text_input("Send a Rival Nudge", value=f"Just logged my miles—your move, {chosen_rival}!")
-            if st.form_submit_button("Send Nudge"):
-                cur.execute(
-                    "INSERT INTO nudges (sender, receiver, message, created_at) VALUES (?, ?, ?, ?)",
-                    (username, chosen_rival, nudge_msg.strip(), datetime.now().strftime("%Y-%m-%d %H:%M")),
-                )
-                conn.commit()
-                safe_sync(conn)
-                st.success(f"Nudge sent to {chosen_rival}!")
-    else:
-        st.info("Invite a teammate to create an account so you can lock them in as your rival.")
-
-    cur.execute(
-        "SELECT sender, message, created_at FROM nudges WHERE receiver = ? ORDER BY id DESC LIMIT 10",
-        (username,),
-    )
-    incoming_nudges = cur.fetchall()
-    if incoming_nudges:
-        st.divider()
-        st.subheader("📩 Incoming Rival Nudges")
-        for sender, msg, ts in incoming_nudges:
-            st.write(f"**{sender}** ({ts}): _{msg}_")
-
-# ---------------------------------------------------------
 # Tab 5: Running Shoe Mileage Tracker, PR Trophy Case & Taper Planner
 # ---------------------------------------------------------
 with tab_gear:
     g_left, g_right = st.columns(2)
 
     with g_left:
-        st.subheader("🥇 Personal Records, Goal Race & Taper")
+        st.subheader("🥇 Personal Records (Sprints & Distance), Goal Race & Taper")
         default_race_dt = datetime.now().date() + timedelta(days=21)
         if goal_race_date:
             try:
@@ -1384,13 +1719,16 @@ with tab_gear:
             wg_in = st.number_input("Weekly Mileage Goal (miles)", min_value=1.0, max_value=200.0, value=weekly_goal, step=1.0)
             gr_name = st.text_input("Target Championship Meet (optional)", value=goal_race_name, placeholder="e.g., League Finals or CIF Prelims")
             gr_date = st.date_input("Target Meet Date", value=default_race_dt)
+            p100 = st.text_input("100m Dash PR (seconds)", value=pr_100, placeholder="e.g., 11.45")
+            p400 = st.text_input("400m Dash PR", value=pr_400, placeholder="e.g., 52.8 or 0:52.8")
             p16 = st.text_input("1600m PR", value=pr_1600, placeholder="e.g., 4:38")
             p32 = st.text_input("3200m PR", value=pr_3200, placeholder="e.g., 10:05")
             p5k = st.text_input("5K XC PR", value=pr_5k, placeholder="e.g., 16:42")
             if st.form_submit_button("Save Profile, PRs & Taper Plan"):
                 cur.execute(
-                    "UPDATE users SET team = ?, weekly_goal = ?, goal_race_name = ?, goal_race_date = ?, pr_1600 = ?, pr_3200 = ?, pr_5k = ? WHERE username = ?",
-                    (t_in.strip(), float(wg_in), gr_name.strip(), str(gr_date), p16.strip(), p32.strip(), p5k.strip(), username),
+                    "UPDATE users SET team = ?, weekly_goal = ?, goal_race_name = ?, goal_race_date = ?, "
+                    "pr_100 = ?, pr_400 = ?, pr_1600 = ?, pr_3200 = ?, pr_5k = ? WHERE username = ?",
+                    (t_in.strip(), float(wg_in), gr_name.strip(), str(gr_date), p100.strip(), p400.strip(), p16.strip(), p32.strip(), p5k.strip(), username),
                 )
                 conn.commit()
                 safe_sync(conn)
@@ -1401,8 +1739,8 @@ with tab_gear:
             "PR TROPHY CASE",
             f"{username} • {user_team or 'Running Rivals'}",
             [
-                ("1600m Personal Record", pr_1600 or "Not set"),
-                ("3200m Personal Record", pr_3200 or "Not set"),
+                ("100m / 400m PRs", f"{pr_100 or '—'}  |  {pr_400 or '—'}"),
+                ("1600m / 3200m PRs", f"{pr_1600 or '—'}  |  {pr_3200 or '—'}"),
                 ("5K Cross Country PR", pr_5k or "Not set"),
                 ("Active Running Streak", f"{streak_days} Days ({total_miles} Lifetime Miles)"),
             ],
