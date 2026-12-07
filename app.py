@@ -92,6 +92,63 @@ def calculate_streak(dates_list) -> int:
 
 
 # ---------------------------------------------------------
+# Reusable Help Popover Center
+# ---------------------------------------------------------
+def render_help_center(webhook_url: str = ""):
+    with st.popover("❓ Help & Watch Setup", use_container_width=False):
+        st.markdown("### Running Rivals Help Center")
+        h_watch, h_garmin, h_app = st.tabs([
+            "⌚ Apple Watch",
+            "🏃 Garmin & Strava",
+            "🔥 Streaks & Rivals",
+        ])
+
+        with h_watch:
+            st.markdown("**Option A: Automatic Sync (Health Auto Export App)**")
+            st.markdown(
+                "1. Open **Log / Import Run** and copy your personal **Webhook Sync URL**.\n"
+                "2. Install **Health Auto Export** on your iPhone and allow **Workouts** read access.\n"
+                "3. Go to **Automations → + → REST API** and enter:\n"
+                "   - **URL:** Paste your personal Webhook URL\n"
+                "   - **Method:** `POST`\n"
+                "   - **Data Type:** `Workouts`\n"
+                "   - **Export Format:** `JSON` (**Version `v2`**)\n"
+                "   - **Date Range:** `Today` or `Since Last Sync`\n"
+                "4. Tap **Manual Export** to test—your run appears in Running Rivals automatically."
+            )
+            if webhook_url:
+                st.caption("Your Personal Webhook URL:")
+                st.code(webhook_url, language="text")
+            st.markdown("**Option B: Free `.GPX` File Export**")
+            st.markdown(
+                "Use a free iOS export app (such as **HealthFit** or **RunGap**) to save any Apple Watch "
+                "run as a `.gpx` file, then drop it into **Import Watch Workout (.GPX)**."
+            )
+
+        with h_garmin:
+            st.markdown("**Import from Garmin Connect**")
+            st.markdown(
+                "1. Open **Garmin Connect** on your computer or phone browser.\n"
+                "2. Open your run activity → tap the **⚙️ Gear Icon** (top right) → **Export to GPX**.\n"
+                "3. Upload the `.gpx` file in the **⌚ Log / Import Run** tab to auto-fill miles, time, date, and GPS map."
+            )
+            st.markdown("**Import from Strava**")
+            st.markdown(
+                "Open any run on `strava.com` → click the **`•••` menu** on the left → **Export GPX**, "
+                "then upload it on the **Log / Import Run** tab."
+            )
+
+        with h_app:
+            st.markdown("**How Streaks, Crews & Rivals Work**")
+            st.markdown(
+                "- **🔥 Daily Streak:** Log at least one run every calendar day. Missing a full day resets your streak to `0`.\n"
+                "- **🏆 Team Crew:** Enter the exact same crew name (e.g., `Ramona XC`) as your teammates in **PR Trophy Case** or at sign-up to filter the leaderboard to your squad.\n"
+                "- **⚔️ Rival Matchups:** Pick any runner on the **Head-to-Head Rival** tab to compare mileage and send motivational nudges.\n"
+                "- **⏱️ Track Splits Calculator:** Enter any distance and goal time (`MM:SS`) to see 200m, 400m, and cumulative lap splits."
+            )
+
+
+# ---------------------------------------------------------
 # GPX File Parser (Garmin / Apple Watch / Strava)
 # ---------------------------------------------------------
 def parse_gpx_file(uploaded_file):
@@ -162,7 +219,17 @@ def parse_gpx_file(uploaded_file):
 # Track Splits Calculator Component
 # ---------------------------------------------------------
 def render_splits_calculator():
-    st.subheader("⏱️ Track Splits & Race Pace Calculator")
+    calc_hdr, calc_help = st.columns([4, 1])
+    with calc_hdr:
+        st.subheader("⏱️ Track Splits & Race Pace Calculator")
+    with calc_help:
+        with st.popover("❓ How to use"):
+            st.markdown(
+                "1. Select your target race distance (`800m` to `10K`).\n"
+                "2. Type your goal finish time in `MM:SS` format (e.g., `4:55` or `17:40`).\n"
+                "3. View even **200m**, **400m lap**, and **cumulative lap splits** below."
+            )
+
     c1, c2 = st.columns(2)
     with c1:
         distance_choice = st.selectbox(
@@ -239,8 +306,17 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-st.title("🏃 RUNNING RIVALS")
-st.caption("Daily Running Streaks • Team Crew Leaderboards • Garmin & Apple Watch Sync")
+hdr_left, hdr_right = st.columns([4, 1.3])
+with hdr_left:
+    st.title("🏃 RUNNING RIVALS")
+    st.caption("Daily Running Streaks • Team Crew Leaderboards • Garmin & Apple Watch Sync")
+with hdr_right:
+    st.write("")
+    active_webhook = ""
+    if st.session_state["user"]:
+        u_curr = st.session_state["user"]
+        active_webhook = f"https://runningrivels.com/webhook/watch?user={u_curr}&token={make_watch_token(u_curr)}"
+    render_help_center(active_webhook)
 
 # ---------------------------------------------------------
 # Logged-Out Landing View
@@ -377,7 +453,17 @@ with tab_log:
     default_notes = ""
 
     with col_import:
-        st.subheader("⌚ Import Watch Workout (.GPX)")
+        imp_hdr, imp_help = st.columns([3.5, 1])
+        with imp_hdr:
+            st.subheader("⌚ Import Watch Workout (.GPX)")
+        with imp_help:
+            with st.popover("❓ Export Guide"):
+                st.markdown(
+                    "**Garmin Connect:** Open activity → ⚙️ Gear icon → **Export to GPX**.\n\n"
+                    "**Strava:** Open run → `•••` menu → **Export GPX**.\n\n"
+                    "**Apple Watch:** Export `.gpx` via **HealthFit** / **RunGap**, or use the automatic webhook below."
+                )
+
         gpx_file = st.file_uploader(
             "Upload a .GPX export from Garmin Connect, Apple Watch, or Strava",
             type=["gpx"],
@@ -399,8 +485,15 @@ with tab_log:
         with st.expander("📲 Automatic Apple Watch / Shortcut Sync URL"):
             watch_token = make_watch_token(username)
             webhook_url = f"https://runningrivels.com/webhook/watch?user={username}&token={watch_token}"
-            st.caption("Paste this personal URL into Health Auto Export (iOS) or an Apple Shortcut to push runs automatically:")
+            st.caption("Paste this personal URL into Health Auto Export (iOS) or an Apple Shortcut:")
             st.code(webhook_url, language="text")
+            with st.popover("❓ Step-by-Step Setup"):
+                st.markdown(
+                    "1. Open **Health Auto Export** on iPhone → **Automations → + → REST API**.\n"
+                    "2. Paste the URL above into the **URL** field.\n"
+                    "3. Set **Method** to `POST`, **Data Type** to `Workouts`, and **Export Format** to `JSON` (**v2**).\n"
+                    "4. Tap **Manual Export** once to verify your latest run syncs."
+                )
 
     with col_form:
         st.subheader("📝 Save Run to Streak")
@@ -432,7 +525,16 @@ with tab_log:
 # Tab 2: Leaderboard & Team Crew Filter
 # ---------------------------------------------------------
 with tab_board:
-    st.subheader("🏆 Mileage & Streak Leaderboard")
+    bd_hdr, bd_help = st.columns([4, 1])
+    with bd_hdr:
+        st.subheader("🏆 Mileage & Streak Leaderboard")
+    with bd_help:
+        with st.popover("❓ Crew Rules"):
+            st.markdown(
+                "Runners with matching **Team Crew** names (set in **PR Trophy Case**) appear together "
+                "when you filter by **My Team Crew Only**."
+            )
+
     crew_filter = st.selectbox("Filter by Team Crew", ["All Runners", "My Team Crew Only"])
 
     if crew_filter == "My Team Crew Only" and user_team:
