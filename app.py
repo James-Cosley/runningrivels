@@ -1,16 +1,32 @@
+import gc
 import os
 import re
 import hashlib
+import pathlib
 import urllib.parse
 import requests
 from datetime import datetime, timedelta
 import pandas as pd
+import tornado.web
 import streamlit as st
-import streamlit.components.v1 as components
 import libsql_experimental as libsql
-import os
-import pathlib
-import streamlit as st
+
+# ---------------------------------------------------------
+# 1. SERVE /ads.txt & INJECT ADSENSE INTO STATIC <head>
+# ---------------------------------------------------------
+class AdsTxtHandler(tornado.web.RequestHandler):
+    def get(self):
+        self.set_header("Content-Type", "text/plain; charset=utf-8")
+        self.write("google.com, pub-8959255234600715, DIRECT, f08c47fec0942fa0\n")
+
+
+def register_ads_txt():
+    for obj in gc.get_objects():
+        if isinstance(obj, tornado.web.Application):
+            if not getattr(obj, "_ads_txt_registered", False):
+                obj.add_handlers(r".*", [(r"/ads\.txt", AdsTxtHandler)])
+                obj._ads_txt_registered = True
+
 
 def inject_adsense_into_head():
     adsense_script = (
@@ -23,9 +39,12 @@ def inject_adsense_into_head():
         html = html.replace("<head>", f"<head>\n    {adsense_script}", 1)
         index_path.write_text(html, encoding="utf-8")
 
+
+register_ads_txt()
 inject_adsense_into_head()
+
 # ---------------------------------------------------------
-# 1. PAGE CONFIG (MUST BE FIRST STREAMLIT COMMAND)
+# 2. PAGE CONFIG (MUST BE FIRST STREAMLIT COMMAND)
 # ---------------------------------------------------------
 st.set_page_config(
     page_title="Running Rivals — Daily Running Streaks, Miles & Team Leaderboard",
@@ -34,25 +53,8 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Inject Google AdSense script into the parent document <head>
-components.html(
-    """
-    <script>
-      if (!window.parent.document.querySelector('script[src*="adsbygoogle.js"]')) {
-        const script = window.parent.document.createElement("script");
-        script.async = true;
-        script.src = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8959255234600715";
-        script.crossOrigin = "anonymous";
-        window.parent.document.head.appendChild(script);
-      }
-    </script>
-    """,
-    height=0,
-    width=0,
-)
-
 # ---------------------------------------------------------
-# 2. TURSO CLOUD DATABASE WRAPPER (AUTOMATIC SYNC ON COMMIT)
+# 3. TURSO CLOUD DATABASE WRAPPER (AUTOMATIC SYNC ON COMMIT)
 # ---------------------------------------------------------
 class TursoConnection:
     def __init__(self, conn, is_cloud=False):
@@ -79,7 +81,7 @@ def get_db():
 
 
 # ---------------------------------------------------------
-# 3. ONLY TEXT IS WHITE: EVERYTHING ELSE IS BLACK / DARK BLUE
+# 4. ONLY TEXT IS WHITE: EVERYTHING ELSE IS BLACK / DARK BLUE
 # ---------------------------------------------------------
 st.markdown("""
 <style>
