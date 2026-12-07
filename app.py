@@ -1303,10 +1303,58 @@ if "user" not in st.session_state:
 
 query_crew = st.query_params.get("crew", "").strip()
 
+# High-Contrast Dark Theme CSS (prevents light-mode text from disappearing on dark navy)
 st.markdown(
     """
     <style>
-    .stApp { background-color: #0b132b; color: #f8fafc; }
+    .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"], [data-testid="stSidebar"] {
+        background-color: #0b132b !important;
+        color: #f8fafc !important;
+    }
+    .stApp p, .stApp span, .stApp label, .stApp h1, .stApp h2, .stApp h3, .stApp h4,
+    .stApp li, .stApp small, .stApp strong, .stApp em,
+    .stApp div[data-testid="stCaptionContainer"],
+    .stApp div[data-testid="stMetricValue"],
+    .stApp div[data-testid="stMetricLabel"] {
+        color: #f8fafc !important;
+    }
+    input, textarea, [data-baseweb="select"] > div, [data-baseweb="input"] > div {
+        background-color: #1c2541 !important;
+        color: #f8fafc !important;
+        border-color: #334155 !important;
+    }
+    [data-baseweb="popover"], [data-baseweb="menu"], ul[role="listbox"], li[role="option"] {
+        background-color: #1c2541 !important;
+        color: #f8fafc !important;
+    }
+    li[role="option"]:hover {
+        background-color: #2c3a67 !important;
+    }
+    button[kind="secondary"], button[kind="primary"], [data-testid="stFormSubmitButton"] button,
+    [data-testid="stDownloadButton"] button, [data-testid="stPopover"] button {
+        background-color: #1c2541 !important;
+        color: #f8fafc !important;
+        border: 1px solid #38bdf8 !important;
+    }
+    button[kind="primary"] {
+        background-color: #0284c7 !important;
+        color: #ffffff !important;
+    }
+    [data-testid="stExpander"], [data-testid="stForm"] {
+        background-color: #111c3a !important;
+        border-color: #1e293b !important;
+    }
+    button[data-baseweb="tab"] p {
+        color: #e2e8f0 !important;
+    }
+    button[data-baseweb="tab"][aria-selected="true"] p {
+        color: #38bdf8 !important;
+        font-weight: 700 !important;
+    }
+    code {
+        background-color: #1c2541 !important;
+        color: #38bdf8 !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
