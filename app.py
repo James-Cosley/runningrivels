@@ -213,7 +213,6 @@ def format_seconds_to_pace(sec: float, include_hundredths: bool = False) -> str:
 # ---------------------------------------------------------
 # Universal Athletic.net Course & Meet Converter Engine
 # ---------------------------------------------------------
-# Built-in baseline factors normalized relative to a flat Track 5000m (1.0000)
 BUILTIN_COURSES = {
     "Woodbridge Cross Country Classic (SilverLakes 3.0 mi)": {"dist_mi": 3.00, "factor": 0.9220},
     "Mt. SAC Cross Country Course (2.93 / 3.0 mi)": {"dist_mi": 2.93, "factor": 0.9850},
@@ -231,11 +230,6 @@ BUILTIN_COURSES = {
 
 
 def parse_athletic_net_results_block(raw_text: str, max_runners: int = 50):
-    """
-    Universal parser for ANY Athletic.net Course Records, Meet Results, or Team Season Best table.
-    Handles multi-line copied browser blocks (rank, grade, age, initials, athlete name, school, time, PB/SB)
-    as well as single-line formats, extracting up to 50 (normalized_name, display_name, seconds) records.
-    """
     if not raw_text or not raw_text.strip():
         return [], []
 
@@ -260,7 +254,6 @@ def parse_athletic_net_results_block(raw_text: str, max_runners: int = 50):
         chosen_str = None
         for m in matches:
             sec = parse_time_to_seconds(m)
-            # Accept any race time from 1:30 (800m) to 59:59 (10K+ XC)
             if sec and 90.0 <= sec <= 3600.0:
                 chosen_sec = sec
                 chosen_str = m
@@ -270,8 +263,6 @@ def parse_athletic_net_results_block(raw_text: str, max_runners: int = 50):
 
         all_times_sec.append(chosen_sec)
 
-        # Look for athlete name on the same line before the time, OR in the preceding 1-3 lines
-        # (when copied from Athletic.net's responsive web table)
         candidate_pool = []
         before_time = ln.split(chosen_str)[0].strip()
         if before_time:
@@ -284,12 +275,10 @@ def parse_athletic_net_results_block(raw_text: str, max_runners: int = 50):
 
         found_name = ""
         for cand in candidate_pool:
-            # Split by tabs, pipes, bullets, or double spaces
             parts = re.split(r"[\t|•·]+|\s{2,}", cand)
             for p in parts:
                 p_clean = re.sub(r"^\d+[\.\)]\s*", "", p).strip()
                 words = p_clean.split()
-                # Filter out pure numbers, 2-letter initials (like AA), or noise words
                 alpha_words = [
                     w for w in words
                     if any(c.isalpha() for c in w)
@@ -330,11 +319,6 @@ def compute_50_runner_course_conversion(
     times_b,
     input_time_a_sec: float,
 ):
-    """
-    Converts any time from Race/Course A to Race/Course B using up to 50 Athletic.net runner times:
-    1. Matches runners who raced BOTH Course A and Course B (paired runner-by-runner median ratio).
-    2. If fewer than 2 shared runners appear, uses Top-50 rank-paired median ratio across both races.
-    """
     map_a = {norm: (orig, sec) for norm, orig, sec in named_a}
     map_b = {norm: (orig, sec) for norm, orig, sec in named_b}
     shared_keys = sorted(set(map_a.keys()) & set(map_b.keys()))
@@ -808,10 +792,10 @@ def render_help_center(webhook_url: str = ""):
         with h_anet:
             st.markdown("**Convert Any Two Races or Courses on Athletic.net**")
             st.markdown(
-                "1. Use **Preset Courses** (Woodbridge, Mt. SAC, Woodward Park, Crystal Springs, Stanford, Balboa Park, Van Cortlandt) "
+                "1. Open the **⚖️ Course & Event Converter** tab.\n"
+                "2. Use **Preset Courses** (Woodbridge, Mt. SAC, Woodward Park, Crystal Springs, Stanford, Balboa Park, Van Cortlandt) "
                 "OR select **Custom Athletic.net Race (Paste 50 Times)**.\n"
-                "2. On **Athletic.net**, open any meet or course record page, highlight the **Top 50 runners**, copy (`Ctrl+C`), and paste directly into the box.\n"
-                "3. Save your calibrated course to the shared database so anyone on Running Rivals can convert times to or from that course anytime."
+                "3. On **Athletic.net**, open any meet or course record page, highlight up to **50 runners**, copy (`Ctrl+C`), and paste directly into the box."
             )
 
         with h_rival:
@@ -1353,8 +1337,12 @@ st.progress(prog_pct, text=f"Weekly Mileage Goal Progress: {int(prog_pct * 100)}
 # Uncomment and insert your AdSense ad unit ID once AdSense flips to 'Ready':
 # render_adsense_slot("YOUR_AD_SLOT_ID")
 
-tab_rival, tab_log, tab_feed, tab_board, tab_gear, tab_calc = st.tabs([
-    "⚔️ Rivalry Arena & Athletic.net Converter",
+# ---------------------------------------------------------
+# Main Navigation Tabs (Rivalries FIRST, Course & Event Converter on its OWN Page)
+# ---------------------------------------------------------
+tab_rival, tab_converter, tab_log, tab_feed, tab_board, tab_gear, tab_calc = st.tabs([
+    "⚔️ Rivalries",
+    "⚖️ Course & Event Converter",
     "⌚ Log / Import Run",
     "👊 Crew Activity & Kudos",
     "🏆 Leaderboard & Crew Challenge",
@@ -1363,7 +1351,7 @@ tab_rival, tab_log, tab_feed, tab_board, tab_gear, tab_calc = st.tabs([
 ])
 
 # ---------------------------------------------------------
-# Tab 1: Cross-Team Rivalry Arena & Universal Athletic.net Course Converter
+# Page 1: Rivalries (First Page)
 # ---------------------------------------------------------
 with tab_rival:
     st.subheader("⚔️ Cross-Team Head-to-Head Rival Arena")
@@ -1528,24 +1516,53 @@ with tab_rival:
             st.write(f"**{sender}** ({ts}): _{msg}_")
 
     st.divider()
-    # ---------------------------------------------------------
-    # Universal Athletic.net Course Converter + Cross-Event Equalizer
-    # ---------------------------------------------------------
-    st.subheader("⚖️ Universal Athletic.net Course Converter & Event Equalizer")
+    st.subheader("🏛️ Live Rivalry Hall of Fame")
+    cur.execute("SELECT username, rival, team FROM users WHERE rival != ''")
+    rival_pairs = cur.fetchall()
+    hof_rows = []
+    seen_pairs = set()
+    for u1, u2, tm1 in rival_pairs:
+        pair_key = tuple(sorted([u1, u2]))
+        if pair_key in seen_pairs:
+            continue
+        seen_pairs.add(pair_key)
 
-    conv_course_anet, conv_event_tab, hof_tab = st.tabs([
+        cur.execute("SELECT team FROM users WHERE username = ?", (u2,))
+        r2_tm_row = cur.fetchone()
+        tm2 = r2_tm_row[0] if (r2_tm_row and r2_tm_row[0]) else "Open"
+
+        cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (u1,))
+        w1 = round(sum(float(x[1]) for x in cur.fetchall() if datetime.strptime(str(x[0])[:10], "%Y-%m-%d").date() >= week_start), 1)
+        cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (u2,))
+        w2 = round(sum(float(x[1]) for x in cur.fetchall() if datetime.strptime(str(x[0])[:10], "%Y-%m-%d").date() >= week_start), 1)
+
+        hof_rows.append({
+            "Matchup": f"{u1} ({tm1 or 'Open'}) vs. {u2} ({tm2})",
+            "Weekly Score": f"{w1} mi – {w2} mi",
+            "Margin": f"{round(abs(w1 - w2), 1)} mi",
+        })
+    if hof_rows:
+        st.dataframe(pd.DataFrame(hof_rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("Lock in a rival above to appear on the Rivalry Hall of Fame!")
+
+
+# ---------------------------------------------------------
+# Page 2: Dedicated Universal Athletic.net Course Converter & Event Equalizer
+# ---------------------------------------------------------
+with tab_converter:
+    st.subheader("⚖️ Universal Athletic.net Course Converter & Event Equalizer")
+    st.caption(
+        "Convert times between any two races or courses ever run on Athletic.net (Woodbridge ↔ Mt. SAC, Woodward Park, "
+        "Crystal Springs, or any meet/course via 50-runner Athletic.net calibration) AND compare sprints vs. distance marks."
+    )
+
+    conv_course_anet, conv_event_tab = st.tabs([
         "📊 Athletic.net Course-to-Course Converter (Woodbridge ↔ Mt. SAC & Every Race)",
         "⚡ 100m Sprinter vs. 1600m / 5K Equalizer",
-        "🏛️ Live Rivalry Hall of Fame",
     ])
 
     with conv_course_anet:
-        st.markdown(
-            "Convert times between **any two races or courses ever run on Athletic.net** (e.g., **Woodbridge 3-Mile** ↔ **Mt. SAC**, "
-            "**Woodward Park**, **Crystal Springs**, or **any meet/course on Athletic.net** by pasting 50 runner times)."
-        )
-
-        # Load saved custom courses from Turso + built-in courses
         cur.execute("SELECT course_name, distance_mi, rating_factor, sample_count FROM course_profiles ORDER BY course_name ASC")
         saved_db_courses = cur.fetchall()
 
@@ -1578,7 +1595,6 @@ with tab_rival:
                 key="sel_cb",
             )
 
-        # Show 50-runner Athletic.net paste boxes whenever either course is Custom OR user wants to calibrate from 50 Athletic.net results
         use_custom_50 = (sel_course_a == CUSTOM_OPTION) or (sel_course_b == CUSTOM_OPTION)
         with st.expander("📋 Paste / Load 50 Athletic.net Times for Any Race Ever Run (Click to Calibrate Any Two Races)", expanded=use_custom_50):
             st.caption(
@@ -1626,12 +1642,10 @@ with tab_rival:
             if times_a or times_b:
                 st.caption(f"Parsed **{len(times_a)}** times in Race A and **{len(times_b)}** times in Race B.")
 
-            # Save calibrated course to shared Turso DB so every user can pick it later
             if len(times_a) >= 5 and len(times_b) >= 5:
                 if st.button("💾 Save Both Calibrated Athletic.net Courses to Course Library"):
                     med_a = sorted(times_a)[len(times_a) // 2]
                     med_b = sorted(times_b)[len(times_b) // 2]
-                    # Normalize Race A around 1.000 and set Race B proportionally
                     fac_a = 1.0000
                     fac_b = round(med_b / med_a, 5)
                     cur.execute(
@@ -1771,39 +1785,9 @@ with tab_rival:
         else:
             st.info("Enter valid times for both runners (for example `11.40` for 100m or `4:45` for 1600m).")
 
-    with hof_tab:
-        st.markdown("**🏛️ Active Rivalries Across Running Rivals**")
-        cur.execute("SELECT username, rival, team FROM users WHERE rival != ''")
-        rival_pairs = cur.fetchall()
-        hof_rows = []
-        seen_pairs = set()
-        for u1, u2, tm1 in rival_pairs:
-            pair_key = tuple(sorted([u1, u2]))
-            if pair_key in seen_pairs:
-                continue
-            seen_pairs.add(pair_key)
-
-            cur.execute("SELECT team FROM users WHERE username = ?", (u2,))
-            r2_tm_row = cur.fetchone()
-            tm2 = r2_tm_row[0] if (r2_tm_row and r2_tm_row[0]) else "Open"
-
-            cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (u1,))
-            w1 = round(sum(float(x[1]) for x in cur.fetchall() if datetime.strptime(str(x[0])[:10], "%Y-%m-%d").date() >= week_start), 1)
-            cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (u2,))
-            w2 = round(sum(float(x[1]) for x in cur.fetchall() if datetime.strptime(str(x[0])[:10], "%Y-%m-%d").date() >= week_start), 1)
-
-            hof_rows.append({
-                "Matchup": f"{u1} ({tm1 or 'Open'}) vs. {u2} ({tm2})",
-                "Weekly Score": f"{w1} mi – {w2} mi",
-                "Margin": f"{round(abs(w1 - w2), 1)} mi",
-            })
-        if hof_rows:
-            st.dataframe(pd.DataFrame(hof_rows), use_container_width=True, hide_index=True)
-        else:
-            st.info("Lock in a rival above to appear on the Rivalry Hall of Fame!")
 
 # ---------------------------------------------------------
-# Tab 2: Log Run + Elevation GAP GPX Importer & Webhook
+# Page 3: Log Run + Elevation GAP GPX Importer & Webhook
 # ---------------------------------------------------------
 with tab_log:
     col_import, col_form = st.columns([1.05, 1])
@@ -1937,8 +1921,9 @@ with tab_log:
                 st.success("Run removed.")
                 st.rerun()
 
+
 # ---------------------------------------------------------
-# Tab 3: Recent Crew Activity Feed & One-Tap Kudos
+# Page 4: Recent Crew Activity Feed & One-Tap Kudos
 # ---------------------------------------------------------
 with tab_feed:
     st.subheader("👊 Recent Crew & Community Runs")
@@ -1986,8 +1971,9 @@ with tab_feed:
     else:
         st.info("No runs logged yet. Log a run to start the activity feed!")
 
+
 # ---------------------------------------------------------
-# Tab 4: Leaderboard, Crew Collective Goal & XC Dual Meet
+# Page 5: Leaderboard, Crew Collective Goal & XC Dual Meet
 # ---------------------------------------------------------
 with tab_board:
     if user_team:
@@ -2103,8 +2089,9 @@ with tab_board:
         else:
             st.info("Once two different Team Crews join and enter 5K PRs, run a live cross country dual meet here!")
 
+
 # ---------------------------------------------------------
-# Tab 5: Running Shoe Mileage Tracker, PR Trophy Case & Taper Planner
+# Page 6: Running Shoe Mileage Tracker, PR Trophy Case & Taper Planner
 # ---------------------------------------------------------
 with tab_gear:
     g_left, g_right = st.columns(2)
@@ -2183,8 +2170,9 @@ with tab_gear:
         else:
             st.info("Add your daily trainers above, then pick them when logging a run to track shoe wear.")
 
+
 # ---------------------------------------------------------
-# Tab 6: Positive/Negative Splits, VDOT Race Predictor, Timer & Meet Warm-Up
+# Page 7: Positive/Negative Splits, VDOT Race Predictor, Timer & Meet Warm-Up
 # ---------------------------------------------------------
 with tab_calc:
     render_splits_and_vdot_tools(default_5k_pr=pr_5k if pr_5k else "18:30")
