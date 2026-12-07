@@ -47,7 +47,7 @@ def make_watch_token(username: str) -> str:
     return hashlib.sha256(raw).hexdigest()[:24]
 
 
-def wait_for_streamlit(port, timeout=30):
+def wait_for_streamlit(port, timeout=45):
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
@@ -142,7 +142,6 @@ class WatchWebhookHandler(tornado.web.RequestHandler):
         skipped_duplicates = 0
 
         for run_date, miles, minutes, notes in workouts_to_save:
-            # Duplicate-run protection: skip if same user, same date, and matching distance/duration already exist
             cur.execute(
                 """
                 SELECT id FROM runs
@@ -185,16 +184,30 @@ class ProxyHTTPHandler(tornado.web.RequestHandler):
     def head(self):
         self._forward()
 
+    def put(self):
+        self._forward()
+
+    def delete(self):
+        self._forward()
+
     def _forward(self):
         url = f"http://127.0.0.1:{ST_PORT}{self.request.uri}"
         headers = {k: v for k, v in self.request.headers.items() if k.lower() != "host"}
-        resp = requests.request(
-            method=self.request.method,
-            url=url,
-            headers=headers,
-            data=self.request.body or None,
-            allow_redirects=False,
-        )
+        try:
+            resp = requests.request(
+                method=self.request.method,
+                url=url,
+                headers=headers,
+                data=self.request.body or None,
+                allow_redirects=False,
+                timeout=15,
+            )
+        except requests.RequestException as e:
+            self.set_status(502)
+            self.set_header("Content-Type", "text/plain; charset=utf-8")
+            self.write(f"Streamlit backend starting or unreachable: {e}")
+            return
+
         self.set_status(resp.status_code)
         for k, v in resp.headers.items():
             if k.lower() not in ("transfer-encoding", "content-encoding", "content-length", "connection"):
@@ -206,25 +219,45 @@ class ProxyWSHandler(tornado.websocket.WebSocketHandler):
     def check_origin(self, origin):
         return True
 
+    def select_subprotocol(self, subprotocols):
+        return subprotocols[0] if subprotocols else None
+
     async def open(self, *args):
+        self.upstream = None
+        self.pending_msgs = []
         url = f"ws://127.0.0.1:{ST_PORT}{self.request.uri}"
-        req = tornado.httpclient.HTTPRequest(url)
-        self.upstream = await tornado.websocket.websocket_connect(
-            req, on_message_callback=self._on_upstream_msg
-        )
+        headers = {}
+        if "Sec-WebSocket-Protocol" in self.request.headers:
+            headers["Sec-WebSocket-Protocol"] = self.request.headers["Sec-WebSocket-Protocol"]
+        req = tornado.httpclient.HTTPRequest(url, headers=headers)
+        try:
+            self.upstream = await tornado.websocket.websocket_connect(
+                req, on_message_callback=self._on_upstream_msg
+            )
+            for msg, is_bin in self.pending_msgs:
+                self.upstream.write_message(msg, binary=is_bin)
+            self.pending_msgs.clear()
+        except Exception:
+            self.close()
 
     def _on_upstream_msg(self, msg):
         if msg is None:
             self.close()
         else:
-            self.write_message(msg, binary=isinstance(msg, bytes))
+            try:
+                self.write_message(msg, binary=isinstance(msg, bytes))
+            except tornado.websocket.WebSocketClosedError:
+                pass
 
     def on_message(self, msg):
-        if hasattr(self, "upstream") and self.upstream:
-            self.upstream.write_message(msg, binary=isinstance(msg, bytes))
+        is_bin = isinstance(msg, bytes)
+        if self.upstream is not None:
+            self.upstream.write_message(msg, binary=is_bin)
+        else:
+            self.pending_msgs.append((msg, is_bin))
 
     def on_close(self):
-        if hasattr(self, "upstream") and self.upstream:
+        if self.upstream is not None:
             self.upstream.close()
 
 
@@ -236,8 +269,9 @@ if __name__ == "__main__":
         "--server.headless", "true",
         "--server.enableCORS", "false",
         "--server.enableXsrfProtection", "false",
+        "--server.enableWebsocketCompression", "false",
     ])
-    wait_for_streamlit(ST_PORT, timeout=30)
+    wait_for_streamlit(ST_PORT, timeout=45)
     public_port = int(os.environ.get("PORT", 10000))
     app = tornado.web.Application([
         (r"/ads\.txt", AdsTxtHandler),
