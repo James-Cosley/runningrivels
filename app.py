@@ -8,14 +8,18 @@ import requests
 from datetime import datetime, timedelta
 import pandas as pd
 import tornado.web
-import gc
-import tornado.web
 from tornado.routing import Rule, PathMatches
+import streamlit as st
+import libsql_experimental as libsql
 
+# ---------------------------------------------------------
+# 1. SERVE /ads.txt & INJECT ADSENSE INTO STATIC <head>
+# ---------------------------------------------------------
 class AdsTxtHandler(tornado.web.RequestHandler):
     def get(self):
         self.set_header("Content-Type", "text/plain; charset=utf-8")
         self.write("google.com, pub-8959255234600715, DIRECT, f08c47fec0942fa0\n")
+
 
 def register_ads_txt():
     for obj in gc.get_objects():
@@ -25,17 +29,17 @@ def register_ads_txt():
                 obj.default_router.rules.insert(0, rule)
                 obj._ads_txt_registered = True
 
-register_ads_txt()
 
 def inject_adsense_into_head():
-    adsense_script = (
+    adsense_tags = (
+        '<meta name="google-adsense-account" content="ca-pub-8959255234600715">\n    '
         '<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8959255234600715" '
         'crossorigin="anonymous"></script>'
     )
     index_path = pathlib.Path(st.__file__).parent / "static" / "index.html"
     html = index_path.read_text(encoding="utf-8")
     if "ca-pub-8959255234600715" not in html:
-        html = html.replace("<head>", f"<head>\n    {adsense_script}", 1)
+        html = html.replace("<head>", f"<head>\n    {adsense_tags}", 1)
         index_path.write_text(html, encoding="utf-8")
 
 
@@ -80,11 +84,10 @@ def get_db():
 
 
 # ---------------------------------------------------------
-# 4. ONLY TEXT IS WHITE: EVERYTHING ELSE IS BLACK / DARK BLUE
+# 4. DARK ATHLETIC THEME STYLING
 # ---------------------------------------------------------
 st.markdown("""
 <style>
-    /* Global Dark Scrollbars */
     ::-webkit-scrollbar {
         width: 10px;
         height: 10px;
@@ -98,7 +101,6 @@ st.markdown("""
         border-radius: 5px;
     }
 
-    /* Main app, header, toolbar, and containers */
     .stApp, [data-testid="stHeader"], [data-testid="stToolbar"],
     [data-testid="stAppViewContainer"], .main, section {
         background: linear-gradient(135deg, #000000 0%, #050d21 100%) !important;
@@ -107,7 +109,6 @@ st.markdown("""
         font-size: 1.05rem;
     }
 
-    /* Force ALL text elements to bright white */
     p, label, span, div, li, h1, h2, h3, h4, small, strong, em, a,
     .stMarkdown, [data-testid="stCaptionContainer"], [data-testid="stText"] {
         color: #ffffff !important;
@@ -117,17 +118,15 @@ st.markdown("""
         font-weight: 700 !important;
     }
 
-    /* Big Opening Title */
     .big-main-title {
         font-size: 4rem !important;
         font-weight: 900 !important;
         letter-spacing: 5px;
         text-align: center;
-        margin: 0.5rem 0 1.5rem 0 !important;
+        margin: 0.5rem 0 1rem 0 !important;
         color: #ffffff !important;
     }
 
-    /* Front Page Widget Cards */
     .widget-card {
         background: linear-gradient(135deg, #030712 0%, #0a193d 100%) !important;
         border: 1px solid #3b82f6 !important;
@@ -137,13 +136,11 @@ st.markdown("""
         min-height: 155px;
     }
 
-    /* Sidebar */
     [data-testid="stSidebar"], [data-testid="stSidebar"] > div {
         background: linear-gradient(180deg, #000000 0%, #07122b 100%) !important;
         border-right: 1px solid #1d4ed8 !important;
     }
 
-    /* Status & Streak boxes in sidebar */
     .tier-box {
         background: linear-gradient(135deg, #000000 0%, #0a193d 100%) !important;
         border: 1px solid #3b82f6 !important;
@@ -153,7 +150,6 @@ st.markdown("""
         color: #ffffff !important;
     }
 
-    /* ALL inputs, number inputs, date inputs, and select boxes */
     input, select, textarea,
     [data-baseweb="input"], [data-baseweb="input"] > div,
     [data-baseweb="base-input"], [data-baseweb="base-input"] > div,
@@ -169,7 +165,6 @@ st.markdown("""
         border-color: #2563eb !important;
     }
 
-    /* Dropdown menu portal, listbox, options, and calendar popup */
     [data-baseweb="popover"], [data-baseweb="popover"] > div,
     [data-baseweb="menu"], [data-baseweb="menu"] > div,
     [data-baseweb="menu"] ul, [data-baseweb="menu"] li,
@@ -196,7 +191,6 @@ st.markdown("""
         border-color: #2563eb !important;
     }
 
-    /* Metrics */
     [data-testid="stMetric"] {
         background: linear-gradient(135deg, #030712 0%, #0a193d 100%) !important;
         border: 1px solid #1d4ed8 !important;
@@ -213,7 +207,6 @@ st.markdown("""
         font-size: 0.95rem !important;
     }
 
-    /* All Buttons */
     .stButton > button, [data-testid="stFormSubmitButton"] > button {
         background: linear-gradient(135deg, #050b1a 0%, #102a63 100%) !important;
         color: #ffffff !important;
@@ -226,7 +219,6 @@ st.markdown("""
         border-color: #60a5fa !important;
     }
 
-    /* Custom Cards */
     .card, .rival-card {
         background: linear-gradient(135deg, #030712 0%, #0b1d45 100%) !important;
         border: 1px solid #2563eb !important;
@@ -236,7 +228,6 @@ st.markdown("""
         color: #ffffff !important;
     }
 
-    /* Forms, Expanders, Dataframes, and Alert Boxes */
     [data-testid="stForm"],
     [data-testid="stExpander"],
     [data-testid="stExpander"] > details,
@@ -254,7 +245,9 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# --- DATABASE SETUP ---
+# ---------------------------------------------------------
+# 5. DATABASE SETUP & MIGRATIONS
+# ---------------------------------------------------------
 def init_db():
     conn = get_db()
     c = conn.cursor()
@@ -266,7 +259,10 @@ def init_db():
             gems INTEGER DEFAULT 0,
             streak_freezes INTEGER DEFAULT 0,
             frozen_dates TEXT DEFAULT '',
-            selected_rival TEXT DEFAULT ''
+            selected_rival TEXT DEFAULT '',
+            weekly_goal REAL DEFAULT 25.0,
+            shoe_name TEXT DEFAULT 'Daily Trainers',
+            shoe_miles REAL DEFAULT 0.0
         )
     """)
     c.execute("""
@@ -311,7 +307,10 @@ def init_db():
         ("gems", "INTEGER DEFAULT 0"),
         ("streak_freezes", "INTEGER DEFAULT 0"),
         ("frozen_dates", "TEXT DEFAULT ''"),
-        ("selected_rival", "TEXT DEFAULT ''")
+        ("selected_rival", "TEXT DEFAULT ''"),
+        ("weekly_goal", "REAL DEFAULT 25.0"),
+        ("shoe_name", "TEXT DEFAULT 'Daily Trainers'"),
+        ("shoe_miles", "REAL DEFAULT 0.0")
     ]
     for col_name, col_def in migrations:
         if col_name not in u_cols:
@@ -336,9 +335,35 @@ def get_week_id_from_date(dt_obj):
     return f"{year}-W{week:02d}"
 
 def format_seconds(total_sec):
+    total_sec = int(round(total_sec))
     mins = total_sec // 60
     secs = total_sec % 60
     return f"{mins}:{secs:02d}"
+
+def format_hms(total_sec):
+    total_sec = int(round(total_sec))
+    hrs = total_sec // 3600
+    rem = total_sec % 3600
+    mins = rem // 60
+    secs = rem % 60
+    if hrs > 0:
+        return f"{hrs}:{mins:02d}:{secs:02d}"
+    return f"{mins}:{secs:02d}"
+
+def predict_race_times(avg_pace_min_per_mi):
+    """Uses Riegel's formula T2 = T1 * (D2 / D1)^1.06 anchored on 1-mile pace."""
+    t1_sec = avg_pace_min_per_mi * 60.0
+    distances = [
+        ("1600m", 0.9942),
+        ("5K (3.11 mi)", 3.10686),
+        ("10K (6.21 mi)", 6.21371),
+        ("Half Marathon", 13.1094),
+    ]
+    preds = {}
+    for label, d2 in distances:
+        t2_sec = t1_sec * (d2 ** 1.06)
+        preds[label] = format_hms(t2_sec)
+    return preds
 
 def calculate_running_streak(run_dates_list, frozen_dates_csv):
     active_dates = set(run_dates_list)
@@ -363,7 +388,9 @@ def calculate_running_streak(run_dates_list, frozen_dates_csv):
         cursor -= timedelta(days=1)
     return streak
 
-# --- DAILY CHALLENGES ---
+# ---------------------------------------------------------
+# 6. DAILY CHALLENGES & 2026 ATHLETIC.NET GRABBER
+# ---------------------------------------------------------
 DAILY_CHALLENGES = [
     {
         "base_title": "Run 4 x 400m Repeats",
@@ -413,7 +440,6 @@ def get_todays_challenge():
     day_idx = datetime.today().toordinal() % len(DAILY_CHALLENGES)
     return DAILY_CHALLENGES[day_idx]
 
-# --- 2026 ATHLETIC.NET RACE GRABBER ---
 EVENT_MILES_MAP = {
     "800m": 0.497, "800": 0.497,
     "1500m": 0.932, "1500": 0.932,
@@ -486,7 +512,6 @@ def grab_2026_athletic_net_races(search_term):
 
     return added, athletic_link
 
-# --- BUILD RIVAL CANDIDATE POOL (FROM 2026 RACES & REGISTERED USERS) ---
 def get_rival_candidates(current_username, current_full_name):
     conn = get_db()
     users_df = pd.read_sql_query("SELECT username, full_name FROM users", conn)
@@ -534,7 +559,9 @@ def get_rival_candidates(current_username, current_full_name):
 
     return pd.DataFrame(candidates)
 
-# --- SESSION STATE & PAGE NAVIGATION ---
+# ---------------------------------------------------------
+# 7. SESSION STATE & AUTHENTICATION VIEW (ADSENSE FRIENDLY)
+# ---------------------------------------------------------
 if "logged_in_user" not in st.session_state:
     st.session_state.logged_in_user = None
 if "active_page" not in st.session_state:
@@ -543,13 +570,12 @@ if "active_page" not in st.session_state:
 def go_to_page(page_name):
     st.session_state.active_page = page_name
 
-# --- AUTHENTICATION VIEW ---
 if not st.session_state.logged_in_user:
     st.markdown('<div class="big-main-title">RUNNING RIVALS</div>', unsafe_allow_html=True)
     st.markdown(
         """
-        <p style="text-align:center; max-width:760px; margin:0 auto 1.5rem auto;">
-        <strong>Running Rivals</strong> is a daily running streak tracker, mileage log, and 2026 Athletic.net rival matcher for cross country, track, and distance runners.
+        <p style="text-align:center; max-width:780px; margin:0 auto 1.5rem auto;">
+        <strong>Running Rivals</strong> is a free daily running streak tracker, training log, and 2026 Athletic.net rival matcher built for cross country, track, and distance runners.
         </p>
         """,
         unsafe_allow_html=True,
@@ -597,16 +623,49 @@ if not st.session_state.logged_in_user:
                         st.rerun()
                     except Exception:
                         st.error("Username already taken.")
+
+    st.divider()
+    f1, f2, f3 = st.columns(3)
+    with f1:
+        st.markdown("""
+        <div class="card">
+            <h4>🔥 Daily Running Streaks</h4>
+            <p>Log your daily training runs to keep your streak alive, earn Gems from daily workouts, and unlock Streak Freezes for rest days.</p>
+        </div>
+        """, unsafe_allow_html=True)
+    with f2:
+        st.markdown("""
+        <div class="card">
+            <h4>⚔️ AI Rival Matchmaking</h4>
+            <p>Compare your training pace and 5K equivalent times against teammates or 2026 Athletic.net race performances.</p>
+        </div>
+        """, unsafe_allow_html=True)
+    with f3:
+        st.markdown("""
+        <div class="card">
+            <h4>🏅 Race & Shoe Analytics</h4>
+            <p>Predict your 1600m, 5K, 10K, and Half Marathon times automatically and monitor mileage on your running shoes.</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with st.expander("About Running Rivals & Privacy Policy"):
+        st.write(
+            "Running Rivals stores your training logs, streak history, and leaderboard stats securely so you can track progress across devices. "
+            "We never sell personal data. Third-party vendors, including Google AdSense, may use cookies to serve ads based on prior visits."
+        )
     st.stop()
 
-# --- LOAD USER DATA ---
+# ---------------------------------------------------------
+# 8. LOAD USER DATA
+# ---------------------------------------------------------
 user = st.session_state.logged_in_user
 today_str = datetime.today().strftime("%Y-%m-%d")
 yesterday_str = (datetime.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+current_week_id = get_week_id_from_date(datetime.today())
 
 conn = get_db()
 user_row = conn.execute(
-    "SELECT full_name, gems, streak_freezes, frozen_dates, selected_rival FROM users WHERE username = ?",
+    "SELECT full_name, gems, streak_freezes, frozen_dates, selected_rival, weekly_goal, shoe_name, shoe_miles FROM users WHERE username = ?",
     (user,)
 ).fetchone()
 runs_df = pd.read_sql_query("SELECT * FROM runs WHERE username = ? ORDER BY run_date DESC, id DESC", conn, params=(user,))
@@ -621,15 +680,21 @@ user_gems = user_row[1] if (user_row and user_row[1] is not None) else 0
 streak_freezes = user_row[2] if (user_row and user_row[2] is not None) else 0
 frozen_dates_csv = user_row[3] if (user_row and user_row[3]) else ""
 saved_rival = user_row[4] if (user_row and user_row[4]) else ""
+weekly_goal = user_row[5] if (user_row and user_row[5]) else 25.0
+shoe_name = user_row[6] if (user_row and user_row[6]) else "Daily Trainers"
+shoe_miles = user_row[7] if (user_row and user_row[7] is not None) else 0.0
 
 total_miles = runs_df["miles"].sum() if not runs_df.empty else 0.0
 total_minutes = runs_df["minutes"].sum() if not runs_df.empty else 0.0
 weeks_trained = runs_df["week_id"].nunique() if not runs_df.empty else 0
+this_week_miles = runs_df[runs_df["week_id"] == current_week_id]["miles"].sum() if not runs_df.empty else 0.0
 avg_pace = round(total_minutes / total_miles, 2) if total_miles > 0 else None
 run_dates_list = runs_df["run_date"].tolist() if not runs_df.empty else []
 current_streak = calculate_running_streak(run_dates_list, frozen_dates_csv)
 
-# --- SIDEBAR NAVIGATION ---
+# ---------------------------------------------------------
+# 9. SIDEBAR NAVIGATION
+# ---------------------------------------------------------
 PAGES = [
     "🏠 Front Page",
     "⚔️ Find a Rival",
@@ -653,7 +718,8 @@ with st.sidebar:
     <div class="tier-box">
         <strong>🔥 Running Streak:</strong> {current_streak} Day(s)<br>
         <strong>💎 Gems:</strong> {user_gems}<br>
-        <strong>⚡ Avg Pace:</strong> {f"{avg_pace:.2f} min/mi" if avg_pace else "Log a run"}
+        <strong>⚡ Avg Pace:</strong> {f"{avg_pace:.2f} min/mi" if avg_pace else "Log a run"}<br>
+        <strong>👟 {shoe_name}:</strong> {shoe_miles:.1f} / 400 mi
     </div>
     """, unsafe_allow_html=True)
 
@@ -664,7 +730,7 @@ with st.sidebar:
 page = st.session_state.active_page
 
 # ==============================================================================
-# PAGE 1: FRONT PAGE (BIG "RUNNING RIVALS" + WIDGETS)
+# PAGE 1: FRONT PAGE (BIG "RUNNING RIVALS" + WIDGETS + RACE PREDICTOR)
 # ==============================================================================
 if page == "🏠 Front Page":
     st.markdown('<div class="big-main-title">RUNNING RIVALS</div>', unsafe_allow_html=True)
@@ -710,7 +776,44 @@ if page == "🏠 Front Page":
 
     st.divider()
 
-    # Second Row: Today's Challenge Widget
+    # Weekly Mileage Goal Progress Bar
+    st.subheader(f"📈 This Week's Mileage Goal ({current_week_id}): {this_week_miles:.1f} / {weekly_goal:.1f} mi")
+    pct = min(1.0, float(this_week_miles) / float(weekly_goal)) if weekly_goal > 0 else 0.0
+    st.progress(pct)
+
+    with st.expander("⚙️ Update Weekly Mileage Goal & Running Shoes"):
+        g1, g2, g3 = st.columns([1, 2, 1])
+        new_goal = g1.number_input("Weekly Goal (mi)", min_value=1.0, max_value=200.0, value=float(weekly_goal), step=1.0)
+        new_shoe = g2.text_input("Active Shoe Model", value=shoe_name)
+        reset_shoe = g3.checkbox("Reset Shoe Miles to 0 (New Pair)")
+        if st.button("Save Gear & Goal Settings"):
+            conn = get_db()
+            updated_shoe_mi = 0.0 if reset_shoe else shoe_miles
+            conn.execute(
+                "UPDATE users SET weekly_goal = ?, shoe_name = ?, shoe_miles = ? WHERE username = ?",
+                (new_goal, new_shoe.strip() or "Daily Trainers", updated_shoe_mi, user)
+            )
+            conn.commit()
+            conn.close()
+            st.success("Updated weekly goal and shoe tracker!")
+            st.rerun()
+
+    if shoe_miles >= 350:
+        st.warning(f"👟 Your **{shoe_name}** have **{shoe_miles:.1f} miles** on them—consider rotating in a fresh pair soon!")
+
+    # Race Time Predictor Cards
+    st.subheader("⏱️ AI Race Time Predictor (Based on Your Training Pace)")
+    if avg_pace:
+        preds = predict_race_times(avg_pace)
+        p1, p2, p3, p4 = st.columns(4)
+        p1.metric("1600m Prediction", preds["1600m"])
+        p2.metric("5K Prediction", preds["5K (3.11 mi)"])
+        p3.metric("10K Prediction", preds["10K (6.21 mi)"])
+        p4.metric("Half Marathon", preds["Half Marathon"])
+    else:
+        st.info("Log at least one run to unlock your predicted 1600m, 5K, 10K, and Half Marathon race times!")
+
+    # Today's Challenge Banner
     todays_ch = get_todays_challenge()
     st.markdown(f"""
     <div class="card">
@@ -830,9 +933,13 @@ elif page == "📝 Log a Run & Training Weeks":
                    VALUES (?, ?, ?, ?, ?, ?, 'Training Log', ?)""",
                 (user, str(r_date), r_miles, r_mins, r_type, r_title.strip() or r_type, wk)
             )
+            conn.execute(
+                "UPDATE users SET shoe_miles = COALESCE(shoe_miles, 0) + ? WHERE username = ?",
+                (r_miles, user)
+            )
             conn.commit()
             conn.close()
-            st.success(f"Logged {r_miles} miles ({r_mins} mins) for week {wk}!")
+            st.success(f"Logged {r_miles} miles ({r_mins} mins) for week {wk} and added to your {shoe_name}!")
             st.rerun()
 
     st.divider()
