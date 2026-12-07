@@ -8,14 +8,14 @@ import pandas as pd
 import streamlit as st
 
 st.set_page_config(
-    page_title="Running Rivals | Track Splits, Streaks & Leaderboards",
+    page_title="Running Rivals | VDOT, Splits, Streaks & XC Leaderboards",
     page_icon="🏃",
     layout="wide",
 )
 
 
 # ---------------------------------------------------------
-# Database & Auth Helpers
+# Database & Schema Migration Helpers
 # ---------------------------------------------------------
 def get_db():
     url = os.environ.get("TURSO_DATABASE_URL", "")
@@ -38,7 +38,8 @@ def init_db():
             pr_1600 TEXT DEFAULT '',
             pr_3200 TEXT DEFAULT '',
             pr_5k TEXT DEFAULT '',
-            rival TEXT DEFAULT ''
+            rival TEXT DEFAULT '',
+            weekly_goal REAL DEFAULT 25.0
         )
     """)
     cur.execute("""
@@ -48,7 +49,8 @@ def init_db():
             run_date TEXT NOT NULL,
             miles REAL NOT NULL,
             minutes REAL NOT NULL,
-            notes TEXT DEFAULT ''
+            notes TEXT DEFAULT '',
+            shoe TEXT DEFAULT ''
         )
     """)
     cur.execute("""
@@ -60,6 +62,24 @@ def init_db():
             created_at TEXT NOT NULL
         )
     """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS shoes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            shoe_name TEXT NOT NULL,
+            initial_miles REAL DEFAULT 0.0
+        )
+    """)
+    # Safe column migrations for existing databases
+    for alter_sql in [
+        "ALTER TABLE users ADD COLUMN weekly_goal REAL DEFAULT 25.0",
+        "ALTER TABLE runs ADD COLUMN shoe TEXT DEFAULT ''",
+    ]:
+        try:
+            cur.execute(alter_sql)
+        except Exception:
+            pass
+
     conn.commit()
     if hasattr(conn, "sync"):
         conn.sync()
@@ -91,66 +111,81 @@ def calculate_streak(dates_list) -> int:
     return streak
 
 
-# ---------------------------------------------------------
-# Reusable Help Popover Center
-# ---------------------------------------------------------
-def render_help_center(webhook_url: str = ""):
-    with st.popover("❓ Help & Watch Setup", use_container_width=False):
-        st.markdown("### Running Rivals Help Center")
-        h_watch, h_garmin, h_app = st.tabs([
-            "⌚ Apple Watch",
-            "🏃 Garmin & Strava",
-            "🔥 Streaks & Rivals",
-        ])
+def parse_time_to_seconds(time_str: str):
+    if not time_str or ":" not in str(time_str):
+        return None
+    try:
+        parts = [float(p) for p in str(time_str).strip().split(":")]
+        if len(parts) == 2:
+            return parts[0] * 60.0 + parts[1]
+        if len(parts) == 3:
+            return parts[0] * 3600.0 + parts[1] * 60.0 + parts[2]
+    except ValueError:
+        return None
+    return None
 
-        with h_watch:
-            st.markdown("**Option A: Automatic Sync (Health Auto Export App)**")
-            st.markdown(
-                "1. Open **Log / Import Run** and copy your personal **Webhook Sync URL**.\n"
-                "2. Install **Health Auto Export** on your iPhone and allow **Workouts** read access.\n"
-                "3. Go to **Automations → + → REST API** and enter:\n"
-                "   - **URL:** Paste your personal Webhook URL\n"
-                "   - **Method:** `POST`\n"
-                "   - **Data Type:** `Workouts`\n"
-                "   - **Export Format:** `JSON` (**Version `v2`**)\n"
-                "   - **Date Range:** `Today` or `Since Last Sync`\n"
-                "4. Tap **Manual Export** to test—your run appears in Running Rivals automatically."
-            )
-            if webhook_url:
-                st.caption("Your Personal Webhook URL:")
-                st.code(webhook_url, language="text")
-            st.markdown("**Option B: Free `.GPX` File Export**")
-            st.markdown(
-                "Use a free iOS export app (such as **HealthFit** or **RunGap**) to save any Apple Watch "
-                "run as a `.gpx` file, then drop it into **Import Watch Workout (.GPX)**."
-            )
 
-        with h_garmin:
-            st.markdown("**Import from Garmin Connect**")
-            st.markdown(
-                "1. Open **Garmin Connect** on your computer or phone browser.\n"
-                "2. Open your run activity → tap the **⚙️ Gear Icon** (top right) → **Export to GPX**.\n"
-                "3. Upload the `.gpx` file in the **⌚ Log / Import Run** tab to auto-fill miles, time, date, and GPS map."
-            )
-            st.markdown("**Import from Strava**")
-            st.markdown(
-                "Open any run on `strava.com` → click the **`•••` menu** on the left → **Export GPX**, "
-                "then upload it on the **Log / Import Run** tab."
-            )
-
-        with h_app:
-            st.markdown("**How Streaks, Crews & Rivals Work**")
-            st.markdown(
-                "- **🔥 Daily Streak:** Log at least one run every calendar day. Missing a full day resets your streak to `0`.\n"
-                "- **🏆 Team Crew:** Enter the exact same crew name (e.g., `Ramona XC`) as your teammates in **PR Trophy Case** or at sign-up to filter the leaderboard to your squad.\n"
-                "- **⚔️ Rival Matchups:** Pick any runner on the **Head-to-Head Rival** tab to compare mileage and send motivational nudges.\n"
-                "- **⏱️ Track Splits Calculator:** Enter any distance and goal time (`MM:SS`) to see 200m, 400m, and cumulative lap splits."
-            )
+def format_seconds_to_pace(sec: float, include_hundredths: bool = False) -> str:
+    if sec <= 0:
+        return "0:00"
+    mins = int(sec // 60)
+    rem = sec % 60
+    if include_hundredths:
+        return f"{mins}:{rem:05.2f}" if mins > 0 else f"{rem:.2f}s"
+    whole_sec = int(round(rem))
+    if whole_sec == 60:
+        mins += 1
+        whole_sec = 0
+    return f"{mins}:{whole_sec:02d}"
 
 
 # ---------------------------------------------------------
-# GPX File Parser (Garmin / Apple Watch / Strava)
+# Jack Daniels VDOT Formula Engine
 # ---------------------------------------------------------
+def compute_vdot(distance_meters: float, time_seconds: float) -> float:
+    t_min = time_seconds / 60.0
+    v = distance_meters / t_min
+    vo2 = -4.60 + 0.182258 * v + 0.000104 * (v ** 2)
+    pct_max = 0.8 + 0.1894393 * math.exp(-0.012778 * t_min) + 0.2989558 * math.exp(-0.1932605 * t_min)
+    return vo2 / pct_max
+
+
+def predict_race_seconds_from_vdot(vdot: float, target_meters: float) -> float:
+    low, high = 1.0, 240.0
+    for _ in range(45):
+        mid = (low + high) / 2.0
+        est_vdot = compute_vdot(target_meters, mid * 60.0)
+        if est_vdot > vdot:
+            low = mid
+        else:
+            high = mid
+    return ((low + high) / 2.0) * 60.0
+
+
+def pace_per_mile_from_vo2_fraction(vdot: float, fraction: float) -> float:
+    target_vo2 = vdot * fraction
+    # Invert VO2 = -4.60 + 0.182258*v + 0.000104*v^2
+    a = 0.000104
+    b = 0.182258
+    c = -4.60 - target_vo2
+    disc = max(b * b - 4 * a * c, 0.0)
+    v_m_per_min = (-b + math.sqrt(disc)) / (2 * a)
+    meters_per_sec = v_m_per_min / 60.0
+    return 1609.344 / meters_per_sec
+
+
+# ---------------------------------------------------------
+# GPX File Parser with Mile Splits & 200m Home Privacy Trim
+# ---------------------------------------------------------
+def haversine_meters(lat1, lon1, lat2, lon2) -> float:
+    r_lat1, r_lon1 = map(math.radians, (lat1, lon1))
+    r_lat2, r_lon2 = map(math.radians, (lat2, lon2))
+    dlat = r_lat2 - r_lat1
+    dlon = r_lon2 - r_lon1
+    a = math.sin(dlat / 2) ** 2 + math.cos(r_lat1) * math.cos(r_lat2) * math.sin(dlon / 2) ** 2
+    return 6371000.0 * 2.0 * math.asin(math.sqrt(a))
+
+
 def parse_gpx_file(uploaded_file):
     uploaded_file.seek(0)
     tree = ET.parse(uploaded_file)
@@ -164,129 +199,279 @@ def parse_gpx_file(uploaded_file):
     if len(trkpts) < 2:
         return None
 
-    coords = []
-    timestamps = []
-
+    points = []
     for pt in trkpts:
         lat = float(pt.attrib["lat"])
         lon = float(pt.attrib["lon"])
-        coords.append((lat, lon))
-
+        ts = None
         time_el = pt.find("gpx:time", ns)
         if time_el is None:
             time_el = pt.find("{*}time")
         if time_el is not None and time_el.text:
             clean_ts = time_el.text.replace("Z", "+00:00")
             try:
-                timestamps.append(datetime.fromisoformat(clean_ts))
+                ts = datetime.fromisoformat(clean_ts)
             except ValueError:
                 pass
+        points.append((lat, lon, ts))
 
+    cum_distances = [0.0]
     total_meters = 0.0
-    for i in range(1, len(coords)):
-        lat1, lon1 = map(math.radians, coords[i - 1])
-        lat2, lon2 = map(math.radians, coords[i])
-        dlat = lat2 - lat1
-        dlon = lon2 - lon1
-        a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
-        total_meters += 6371000 * 2 * math.asin(math.sqrt(a))
+    mile_splits = []
+    current_mile = 1
+    mile_start_time = points[0][2]
+
+    for i in range(1, len(points)):
+        seg_m = haversine_meters(points[i - 1][0], points[i - 1][1], points[i][0], points[i][1])
+        total_meters += seg_m
+        cum_distances.append(total_meters)
+
+        if total_meters >= current_mile * 1609.344:
+            pt_ts = points[i][2]
+            if mile_start_time and pt_ts:
+                split_sec = (pt_ts - mile_start_time).total_seconds()
+                mile_splits.append({
+                    "Mile": f"Mile {current_mile}",
+                    "Split Pace": f"{format_seconds_to_pace(split_sec)} /mi",
+                    "Cumulative": format_seconds_to_pace((pt_ts - points[0][2]).total_seconds()),
+                })
+                mile_start_time = pt_ts
+            else:
+                mile_splits.append({
+                    "Mile": f"Mile {current_mile}",
+                    "Split Pace": "No timestamps",
+                    "Cumulative": "-",
+                })
+            current_mile += 1
+
+    # Partial final mile split if > 0.15 miles remaining
+    rem_meters = total_meters - (current_mile - 1) * 1609.344
+    if rem_meters > 240 and points[-1][2] and mile_start_time:
+        rem_miles = rem_meters / 1609.344
+        rem_sec = (points[-1][2] - mile_start_time).total_seconds()
+        pace_sec = rem_sec / rem_miles
+        mile_splits.append({
+            "Mile": f"Final {rem_miles:.2f} mi",
+            "Split Pace": f"{format_seconds_to_pace(pace_sec)} /mi",
+            "Cumulative": format_seconds_to_pace((points[-1][2] - points[0][2]).total_seconds()),
+        })
 
     miles = round(total_meters / 1609.344, 2)
 
-    if len(timestamps) >= 2:
-        elapsed_seconds = (timestamps[-1] - timestamps[0]).total_seconds()
+    valid_ts = [p[2] for p in points if p[2] is not None]
+    if len(valid_ts) >= 2:
+        elapsed_seconds = (valid_ts[-1] - valid_ts[0]).total_seconds()
         minutes = round(max(elapsed_seconds / 60.0, 0.1), 1)
-        run_date = timestamps[0].date()
+        run_date = valid_ts[0].date()
     else:
         minutes = 0.0
         run_date = datetime.now().date()
 
+    # Privacy trim: strip first 200m and last 200m from displayed map coordinates
+    trimmed_coords = [
+        (points[i][0], points[i][1])
+        for i in range(len(points))
+        if 200.0 <= cum_distances[i] <= max(total_meters - 200.0, 200.0)
+    ]
+    if len(trimmed_coords) < 2:
+        trimmed_coords = [(p[0], p[1]) for p in points]
+
     name_el = root.find(".//gpx:trk/gpx:name", ns) or root.find(".//{*}trk/{*}name")
     title = name_el.text.strip() if (name_el is not None and name_el.text) else "Watch Workout"
-
-    map_df = pd.DataFrame(coords, columns=["lat", "lon"])
 
     return {
         "miles": miles,
         "minutes": minutes,
         "date": run_date,
         "title": title,
-        "map_df": map_df,
+        "map_df": pd.DataFrame(trimmed_coords, columns=["lat", "lon"]),
+        "splits_df": pd.DataFrame(mile_splits),
     }
 
 
 # ---------------------------------------------------------
-# Track Splits Calculator Component
+# Reusable Help Popover Center
 # ---------------------------------------------------------
-def render_splits_calculator():
-    calc_hdr, calc_help = st.columns([4, 1])
-    with calc_hdr:
-        st.subheader("⏱️ Track Splits & Race Pace Calculator")
-    with calc_help:
-        with st.popover("❓ How to use"):
+def render_help_center(webhook_url: str = ""):
+    with st.popover("❓ Help & Watch Setup", use_container_width=False):
+        st.markdown("### Running Rivals Help Center")
+        h_watch, h_shortcut, h_garmin, h_vdot = st.tabs([
+            "⌚ Apple Watch",
+            "📱 Free Shortcut",
+            "🏃 Garmin/Strava",
+            "📈 VDOT & XC",
+        ])
+
+        with h_watch:
+            st.markdown("**Automatic Sync via Health Auto Export**")
             st.markdown(
-                "1. Select your target race distance (`800m` to `10K`).\n"
-                "2. Type your goal finish time in `MM:SS` format (e.g., `4:55` or `17:40`).\n"
-                "3. View even **200m**, **400m lap**, and **cumulative lap splits** below."
+                "1. Copy your personal **Webhook Sync URL** on the **Log / Import Run** tab.\n"
+                "2. Install **Health Auto Export** on iPhone and grant **Workouts** read permission.\n"
+                "3. Open **Automations → + → REST API** and set:\n"
+                "   - **URL:** Your personal Webhook URL\n"
+                "   - **Method:** `POST`\n"
+                "   - **Data Type:** `Workouts`\n"
+                "   - **Export Format:** `JSON` (**Version `v2`**)\n"
+                "   - **Date Range:** `Today` or `Since Last Sync`\n"
+                "4. Tap **Manual Export** once to test."
+            )
+            if webhook_url:
+                st.code(webhook_url, language="text")
+
+        with h_shortcut:
+            st.markdown("**100% Free iOS Apple Shortcut Auto-Sync**")
+            st.markdown(
+                "1. Open the built-in **Shortcuts** app on iPhone → tap **+**.\n"
+                "2. Add **Find Health Samples**: Type = `Workouts`, Sort = `Start Date (Latest First)`, Limit = `1`.\n"
+                "3. Add **Get Contents of URL**:\n"
+                "   - **URL:** Paste your Webhook URL\n"
+                "   - **Method:** `POST` | **Request Body:** `JSON`\n"
+                "   - Keys: `miles` (Distance), `minutes` (Duration), `date` (Start Date `YYYY-MM-DD`).\n"
+                "4. In **Automation**, trigger this shortcut whenever the **Fitness** app closes."
             )
 
-    c1, c2 = st.columns(2)
-    with c1:
-        distance_choice = st.selectbox(
-            "Race Distance",
-            ["800m", "1600m (1 Mile)", "3200m (2 Mile)", "5000m (5K)", "10000m (10K)"],
-            index=1,
-        )
-    with c2:
-        goal_time_str = st.text_input("Goal Time (MM:SS)", value="5:00")
+        with h_garmin:
+            st.markdown("**Import `.GPX` Workouts with Mile Splits**")
+            st.markdown(
+                "- **Garmin Connect:** Open run → **⚙️ Gear Icon** → **Export to GPX**.\n"
+                "- **Strava:** Open run → **`•••` menu** → **Export GPX**.\n"
+                "- **Privacy Built-In:** Route previews automatically trim the first and last **200 meters** so your home address stays hidden."
+            )
 
-    dist_meters_map = {
-        "800m": 800,
-        "1600m (1 Mile)": 1600,
-        "3200m (2 Mile)": 3200,
-        "5000m (5K)": 5000,
-        "10000m (10K)": 10000,
-    }
-    total_meters = dist_meters_map[distance_choice]
+        with h_vdot:
+            st.markdown("**VDOT Training Zones & XC Dual Meets**")
+            st.markdown(
+                "- **Easy (E):** Conversational recovery & daily mileage (`62–70%` VDOT).\n"
+                "- **Threshold (T):** Comfortably hard tempo pace (`~88%` VDOT).\n"
+                "- **Interval (I):** 3–5 min VO2max repeats (`~98–100%` VDOT).\n"
+                "- **Repetition (R):** Fast 200m–400m economy reps (`~105%` VDOT).\n"
+                "- **XC Virtual Dual Meet:** Scores top 5 runners per Team Crew (`1+2+3+4+5`, lowest score wins)."
+            )
 
-    try:
-        parts = [float(p) for p in goal_time_str.strip().split(":")]
-        if len(parts) == 2:
-            total_seconds = parts[0] * 60 + parts[1]
-        elif len(parts) == 3:
-            total_seconds = parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+# ---------------------------------------------------------
+# Track Splits & VDOT Training Calculator
+# ---------------------------------------------------------
+def render_splits_and_vdot_tools(default_5k_pr: str = "18:30"):
+    sub_splits, sub_vdot = st.tabs([
+        "⏱️ Track Lap Splits",
+        "📈 VDOT Race Predictor & Workout Builder",
+    ])
+
+    with sub_splits:
+        c1, c2 = st.columns(2)
+        with c1:
+            distance_choice = st.selectbox(
+                "Race Distance",
+                ["800m", "1600m (1 Mile)", "3200m (2 Mile)", "5000m (5K)", "10000m (10K)"],
+                index=1,
+            )
+        with c2:
+            goal_time_str = st.text_input("Goal Time (MM:SS)", value="5:00")
+
+        dist_meters_map = {
+            "800m": 800,
+            "1600m (1 Mile)": 1600,
+            "3200m (2 Mile)": 3200,
+            "5000m (5K)": 5000,
+            "10000m (10K)": 10000,
+        }
+        total_meters = dist_meters_map[distance_choice]
+        total_seconds = parse_time_to_seconds(goal_time_str)
+
+        if not total_seconds or total_seconds <= 0:
+            st.warning("Enter your goal time as MM:SS (for example, 4:45 or 17:30).")
         else:
-            raise ValueError
-    except ValueError:
-        st.warning("Enter your goal time as MM:SS (for example, 4:45 or 17:30).")
-        return
+            sec_per_meter = total_seconds / total_meters
+            lap_400_sec = sec_per_meter * 400
+            lap_200_sec = sec_per_meter * 200
+            mile_pace_sec = sec_per_meter * 1609.344
 
-    sec_per_meter = total_seconds / total_meters
-    lap_400_sec = sec_per_meter * 400
-    lap_200_sec = sec_per_meter * 200
-    mile_pace_sec = sec_per_meter * 1609.344
+            m1, m2, m3 = st.columns(3)
+            m1.metric("200m Split", format_seconds_to_pace(lap_200_sec, True))
+            m2.metric("400m Lap Split", format_seconds_to_pace(lap_400_sec, True))
+            m3.metric("Mile Pace", format_seconds_to_pace(mile_pace_sec, True))
 
-    def fmt_sec(s):
-        m = int(s // 60)
-        rem = s % 60
-        return f"{m}:{rem:05.2f}" if m > 0 else f"{rem:.2f}s"
+            laps = int(total_meters // 400)
+            if laps > 0:
+                rows = [
+                    {
+                        "Lap": f"Lap {lap} ({lap * 400}m)",
+                        "Lap Split": format_seconds_to_pace(lap_400_sec, True),
+                        "Cumulative Time": format_seconds_to_pace(lap * lap_400_sec, True),
+                    }
+                    for lap in range(1, laps + 1)
+                ]
+                st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
-    m1, m2, m3 = st.columns(3)
-    m1.metric("200m Split", fmt_sec(lap_200_sec))
-    m2.metric("400m Lap Split", fmt_sec(lap_400_sec))
-    m3.metric("Mile Pace", fmt_sec(mile_pace_sec))
+    with sub_vdot:
+        vc1, vc2 = st.columns(2)
+        with vc1:
+            ref_dist_label = st.selectbox(
+                "Recent Race Distance",
+                ["1600m", "3200m", "5K (5000m)", "10K (10000m)"],
+                index=2,
+            )
+        with vc2:
+            ref_time_input = st.text_input(
+                "Recent Race Time (MM:SS)",
+                value=default_5k_pr if default_5k_pr else "18:30",
+            )
 
-    laps = int(total_meters // 400)
-    if laps > 0:
-        rows = []
-        for lap in range(1, laps + 1):
-            cum_sec = lap * lap_400_sec
-            rows.append({
-                "Lap": f"Lap {lap} ({lap * 400}m)",
-                "Lap Split": fmt_sec(lap_400_sec),
-                "Cumulative Time": fmt_sec(cum_sec),
-            })
-        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        ref_meters_map = {
+            "1600m": 1600.0,
+            "3200m": 3200.0,
+            "5K (5000m)": 5000.0,
+            "10K (10000m)": 10000.0,
+        }
+        ref_sec = parse_time_to_seconds(ref_time_input)
+        if not ref_sec or ref_sec < 180:
+            st.warning("Enter a valid race time (e.g., 4:45 for 1600m or 18:30 for 5K).")
+        else:
+            vdot_score = compute_vdot(ref_meters_map[ref_dist_label], ref_sec)
+            st.metric("🎯 Your Current VDOT Fitness Score", f"{vdot_score:.1f}")
+
+            easy_slow = pace_per_mile_from_vo2_fraction(vdot_score, 0.62)
+            easy_fast = pace_per_mile_from_vo2_fraction(vdot_score, 0.70)
+            thresh_pace = pace_per_mile_from_vo2_fraction(vdot_score, 0.88)
+            interval_pace = pace_per_mile_from_vo2_fraction(vdot_score, 0.98)
+            rep_pace = pace_per_mile_from_vo2_fraction(vdot_score, 1.05)
+
+            p_col, r_col = st.columns(2)
+            with p_col:
+                st.markdown("**🔥 Prescribed Training Paces (per Mile)**")
+                paces_df = pd.DataFrame([
+                    {"Zone": "Easy (E) — Daily & Long Runs", "Target Pace": f"{format_seconds_to_pace(easy_fast)} – {format_seconds_to_pace(easy_slow)} /mi"},
+                    {"Zone": "Threshold (T) — Tempo Runs", "Target Pace": f"{format_seconds_to_pace(thresh_pace)} /mi"},
+                    {"Zone": "Interval (I) — VO2max Repeats", "Target Pace": f"{format_seconds_to_pace(interval_pace)} /mi ({format_seconds_to_pace(interval_pace / 4.023, True)} /400m)"},
+                    {"Zone": "Repetition (R) — Speed & Form", "Target Pace": f"{format_seconds_to_pace(rep_pace)} /mi ({format_seconds_to_pace(rep_pace / 8.046, True)} /200m)"},
+                ])
+                st.dataframe(paces_df, use_container_width=True, hide_index=True)
+
+            with r_col:
+                st.markdown("**🏅 Equivalent Race Predictions**")
+                eq_rows = []
+                for label, dist_m in [("800m", 800.0), ("1600m", 1600.0), ("3200m", 3200.0), ("5K", 5000.0), ("10K", 10000.0)]:
+                    pred_s = predict_race_seconds_from_vdot(vdot_score, dist_m)
+                    eq_rows.append({"Distance": label, "Predicted Time": format_seconds_to_pace(pred_s)})
+                st.dataframe(pd.DataFrame(eq_rows), use_container_width=True, hide_index=True)
+
+            workout_type = st.selectbox(
+                "Generate Custom Track Session",
+                [
+                    "VO2max 800m Repeats (6 × 800m)",
+                    "Lactate Threshold Cruise Miles (4 × 1600m)",
+                    "Speed Economy 200m Repeats (8 × 200m)",
+                ],
+            )
+            if "800m" in workout_type:
+                rep_800 = (interval_pace / 1609.344) * 800.0
+                st.info(f"**Workout:** 2 mi Easy warm-up → **6 × 800m @ {format_seconds_to_pace(rep_800, True)}** (2:00 jog rest) → 1.5 mi Easy cool-down.")
+            elif "1600m" in workout_type:
+                st.info(f"**Workout:** 2 mi Easy warm-up → **4 × 1 Mile @ {format_seconds_to_pace(thresh_pace)}** (1:00 standing/jog rest) → 1.5 mi Easy cool-down.")
+            else:
+                rep_200 = (rep_pace / 1609.344) * 200.0
+                st.info(f"**Workout:** 2 mi Easy warm-up + drills → **8 × 200m @ {format_seconds_to_pace(rep_200, True)}** (200m walk/jog recovery) → 1.5 mi Easy cool-down.")
 
 
 # ---------------------------------------------------------
@@ -309,7 +494,7 @@ st.markdown(
 hdr_left, hdr_right = st.columns([4, 1.3])
 with hdr_left:
     st.title("🏃 RUNNING RIVALS")
-    st.caption("Daily Running Streaks • Team Crew Leaderboards • Garmin & Apple Watch Sync")
+    st.caption("Free VDOT Paces • Mile-by-Mile GPX Splits • Shoe Tracker • XC Virtual Dual Meets")
 with hdr_right:
     st.write("")
     active_webhook = ""
@@ -322,10 +507,10 @@ with hdr_right:
 # Logged-Out Landing View
 # ---------------------------------------------------------
 if not st.session_state["user"]:
-    left_col, right_col = st.columns([1.1, 1])
+    left_col, right_col = st.columns([1.05, 1.15])
 
     with left_col:
-        tab_login, tab_signup = st.tabs(["Sign In", "Create Account"])
+        tab_login, tab_signup = st.tabs(["Sign In", "Create Free Account"])
 
         with tab_login:
             with st.form("login_form"):
@@ -391,7 +576,7 @@ if not st.session_state["user"]:
             st.info("Create an account to claim #1 on the mileage leaderboard.")
 
     with right_col:
-        render_splits_calculator()
+        render_splits_and_vdot_tools()
 
     with st.expander("Privacy Policy & Terms"):
         st.write(
@@ -409,15 +594,34 @@ username = st.session_state["user"]
 conn = get_db()
 cur = conn.cursor()
 
-cur.execute("SELECT team, pr_1600, pr_3200, pr_5k, rival FROM users WHERE username = ?", (username,))
-user_profile = cur.fetchone() or ("", "", "", "", "")
-user_team, pr_1600, pr_3200, pr_5k, user_rival = user_profile
+cur.execute("SELECT team, pr_1600, pr_3200, pr_5k, rival, weekly_goal FROM users WHERE username = ?", (username,))
+user_profile = cur.fetchone() or ("", "", "", "", "", 25.0)
+user_team, pr_1600, pr_3200, pr_5k, user_rival, weekly_goal = user_profile
+weekly_goal = float(weekly_goal) if weekly_goal else 25.0
 
-cur.execute("SELECT id, run_date, miles, minutes, notes FROM runs WHERE username = ? ORDER BY run_date DESC", (username,))
+cur.execute(
+    "SELECT id, run_date, miles, minutes, notes, shoe FROM runs WHERE username = ? ORDER BY run_date DESC, id DESC",
+    (username,),
+)
 my_runs = cur.fetchall()
+
+cur.execute("SELECT id, shoe_name, initial_miles FROM shoes WHERE username = ?", (username,))
+my_shoes = cur.fetchall()
 
 streak_days = calculate_streak([r[1] for r in my_runs])
 total_miles = round(sum(float(r[2]) for r in my_runs), 1)
+
+# Calculate current Monday-to-Sunday weekly mileage
+today_dt = datetime.now().date()
+week_start = today_dt - timedelta(days=today_dt.weekday())
+week_miles = round(
+    sum(
+        float(r[2])
+        for r in my_runs
+        if datetime.strptime(str(r[1])[:10], "%Y-%m-%d").date() >= week_start
+    ),
+    1,
+)
 
 top_l, top_r = st.columns([4, 1])
 with top_l:
@@ -429,23 +633,26 @@ with top_r:
 
 k1, k2, k3, k4 = st.columns(4)
 k1.metric("🔥 Current Streak", f"{streak_days} days")
-k2.metric("🛣️ Total Miles", f"{total_miles} mi")
-k3.metric("🏃 Total Runs", len(my_runs))
+k2.metric("📅 This Week", f"{week_miles} / {weekly_goal:.0f} mi")
+k3.metric("🛣️ Lifetime Miles", f"{total_miles} mi")
 k4.metric("⚔️ Locked Rival", user_rival if user_rival else "None set")
 
-tab_log, tab_board, tab_rival, tab_pr, tab_calc = st.tabs([
+prog_pct = min(week_miles / max(weekly_goal, 1.0), 1.0)
+st.progress(prog_pct, text=f"Weekly Mileage Goal Progress: {int(prog_pct * 100)}%")
+
+tab_log, tab_board, tab_rival, tab_gear, tab_calc = st.tabs([
     "⌚ Log / Import Run",
-    "🏆 Leaderboard & Crew",
+    "🏆 Leaderboard & XC Dual Meet",
     "⚔️ Head-to-Head Rival",
-    "🥇 PR Trophy Case",
-    "⏱️ Track Splits Calculator",
+    "👟 Shoes, PRs & Goals",
+    "📈 VDOT & Track Splits",
 ])
 
 # ---------------------------------------------------------
-# Tab 1: Log Run + Garmin / Apple Watch GPX & Webhook Sync
+# Tab 1: Log Run + Garmin / Apple Watch GPX Mile Splits & Webhook
 # ---------------------------------------------------------
 with tab_log:
-    col_import, col_form = st.columns([1, 1.1])
+    col_import, col_form = st.columns([1.05, 1])
 
     default_miles = 3.0
     default_minutes = 24.0
@@ -453,17 +660,7 @@ with tab_log:
     default_notes = ""
 
     with col_import:
-        imp_hdr, imp_help = st.columns([3.5, 1])
-        with imp_hdr:
-            st.subheader("⌚ Import Watch Workout (.GPX)")
-        with imp_help:
-            with st.popover("❓ Export Guide"):
-                st.markdown(
-                    "**Garmin Connect:** Open activity → ⚙️ Gear icon → **Export to GPX**.\n\n"
-                    "**Strava:** Open run → `•••` menu → **Export GPX**.\n\n"
-                    "**Apple Watch:** Export `.gpx` via **HealthFit** / **RunGap**, or use the automatic webhook below."
-                )
-
+        st.subheader("⌚ Import Watch Workout (.GPX)")
         gpx_file = st.file_uploader(
             "Upload a .GPX export from Garmin Connect, Apple Watch, or Strava",
             type=["gpx"],
@@ -477,7 +674,13 @@ with tab_log:
                 default_date = parsed["date"]
                 default_notes = f"Watch GPX: {parsed['title']}"
                 st.success(f"Loaded {parsed['miles']} mi in {parsed['minutes']} min ({parsed['date']})")
+
+                if not parsed["splits_df"].empty:
+                    st.markdown("**⏱️ Mile-by-Mile Splits (Free)**")
+                    st.dataframe(parsed["splits_df"], use_container_width=True, hide_index=True)
+
                 if not parsed["map_df"].empty:
+                    st.caption("Route preview (first & last 200m trimmed for home privacy):")
                     st.map(parsed["map_df"], zoom=13)
             else:
                 st.error("Could not find valid GPS trackpoints in that .GPX file.")
@@ -485,27 +688,23 @@ with tab_log:
         with st.expander("📲 Automatic Apple Watch / Shortcut Sync URL"):
             watch_token = make_watch_token(username)
             webhook_url = f"https://runningrivels.com/webhook/watch?user={username}&token={watch_token}"
-            st.caption("Paste this personal URL into Health Auto Export (iOS) or an Apple Shortcut:")
+            st.caption("Paste this personal URL into Health Auto Export (iOS) or your Apple Shortcut:")
             st.code(webhook_url, language="text")
-            with st.popover("❓ Step-by-Step Setup"):
-                st.markdown(
-                    "1. Open **Health Auto Export** on iPhone → **Automations → + → REST API**.\n"
-                    "2. Paste the URL above into the **URL** field.\n"
-                    "3. Set **Method** to `POST`, **Data Type** to `Workouts`, and **Export Format** to `JSON` (**v2**).\n"
-                    "4. Tap **Manual Export** once to verify your latest run syncs."
-                )
 
     with col_form:
         st.subheader("📝 Save Run to Streak")
+        shoe_options = ["None"] + [s[1] for s in my_shoes]
         with st.form("log_run_form"):
             run_date = st.date_input("Run Date", value=default_date)
-            miles = st.number_input("Distance (miles)", min_value=0.1, max_value=100.0, value=float(default_miles), step=0.1)
-            minutes = st.number_input("Duration (minutes)", min_value=1.0, max_value=1000.0, value=float(default_minutes), step=0.5)
+            miles = st.number_input("Distance (miles)", min_value=0.1, max_value=100.0, value=float(default_miles), step=0.01)
+            minutes = st.number_input("Duration (minutes)", min_value=1.0, max_value=1000.0, value=float(default_minutes), step=0.1)
+            selected_shoe = st.selectbox("Running Shoe (optional)", shoe_options)
             notes = st.text_input("Workout Notes", value=default_notes, placeholder="e.g., 6x800m repeats or easy recovery")
             if st.form_submit_button("Save Run"):
+                shoe_val = "" if selected_shoe == "None" else selected_shoe
                 cur.execute(
-                    "INSERT INTO runs (username, run_date, miles, minutes, notes) VALUES (?, ?, ?, ?, ?)",
-                    (username, str(run_date), float(miles), float(minutes), notes.strip()),
+                    "INSERT INTO runs (username, run_date, miles, minutes, notes, shoe) VALUES (?, ?, ?, ?, ?, ?)",
+                    (username, str(run_date), float(miles), float(minutes), notes.strip(), shoe_val),
                 )
                 conn.commit()
                 if hasattr(conn, "sync"):
@@ -515,50 +714,107 @@ with tab_log:
 
     if my_runs:
         st.divider()
-        st.subheader("📊 Weekly Mileage & Recent Runs")
-        df_runs = pd.DataFrame(my_runs, columns=["ID", "Date", "Miles", "Minutes", "Notes"])
-        df_runs["Pace (min/mi)"] = (df_runs["Minutes"] / df_runs["Miles"]).round(2)
-        st.bar_chart(df_runs.set_index("Date")["Miles"])
-        st.dataframe(df_runs[["Date", "Miles", "Minutes", "Pace (min/mi)", "Notes"]], use_container_width=True, hide_index=True)
+        st.subheader("📊 Mileage Chart & Manage Recent Runs")
+        df_runs = pd.DataFrame(my_runs, columns=["ID", "Date", "Miles", "Minutes", "Notes", "Shoe"])
+        df_runs["Pace"] = df_runs.apply(
+            lambda r: f"{format_seconds_to_pace((r['Minutes'] * 60.0) / max(r['Miles'], 0.01))} /mi",
+            axis=1,
+        )
+        st.bar_chart(df_runs.groupby("Date")["Miles"].sum())
+        st.dataframe(
+            df_runs[["Date", "Miles", "Minutes", "Pace", "Shoe", "Notes"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        with st.expander("🗑️ Delete an Accidental or Duplicate Run"):
+            del_choices = {
+                f"#{r[0]} — {r[1]} | {r[2]} mi in {r[3]} min ({r[4] or 'No notes'})": r[0]
+                for r in my_runs
+            }
+            chosen_del = st.selectbox("Select run to remove", list(del_choices.keys()))
+            if st.button("Delete Selected Run"):
+                cur.execute("DELETE FROM runs WHERE id = ? AND username = ?", (del_choices[chosen_del], username))
+                conn.commit()
+                if hasattr(conn, "sync"):
+                    conn.sync()
+                st.success("Run removed.")
+                st.rerun()
 
 # ---------------------------------------------------------
-# Tab 2: Leaderboard & Team Crew Filter
+# Tab 2: Leaderboard & 5-Runner XC Virtual Dual Meet Simulator
 # ---------------------------------------------------------
 with tab_board:
-    bd_hdr, bd_help = st.columns([4, 1])
-    with bd_hdr:
+    b_col, xc_col = st.columns([1.2, 1])
+
+    with b_col:
         st.subheader("🏆 Mileage & Streak Leaderboard")
-    with bd_help:
-        with st.popover("❓ Crew Rules"):
-            st.markdown(
-                "Runners with matching **Team Crew** names (set in **PR Trophy Case**) appear together "
-                "when you filter by **My Team Crew Only**."
-            )
+        crew_filter = st.selectbox("Filter by Team Crew", ["All Runners", "My Team Crew Only"])
 
-    crew_filter = st.selectbox("Filter by Team Crew", ["All Runners", "My Team Crew Only"])
+        if crew_filter == "My Team Crew Only" and user_team:
+            cur.execute("SELECT username, team FROM users WHERE team = ?", (user_team,))
+        else:
+            cur.execute("SELECT username, team FROM users")
+        all_users = cur.fetchall()
 
-    if crew_filter == "My Team Crew Only" and user_team:
-        cur.execute("SELECT username, team FROM users WHERE team = ?", (user_team,))
-    else:
-        cur.execute("SELECT username, team FROM users")
-    all_users = cur.fetchall()
+        board_rows = []
+        for u_name, u_tm in all_users:
+            cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (u_name,))
+            u_runs = cur.fetchall()
+            u_miles = round(sum(float(x[1]) for x in u_runs), 1)
+            u_streak = calculate_streak([x[0] for x in u_runs])
+            board_rows.append({
+                "Runner": u_name,
+                "Team Crew": u_tm or "Independent",
+                "Streak": f"{u_streak}d",
+                "Total Miles": u_miles,
+                "Runs": len(u_runs),
+            })
 
-    board_rows = []
-    for u_name, u_tm in all_users:
-        cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (u_name,))
-        u_runs = cur.fetchall()
-        u_miles = round(sum(float(x[1]) for x in u_runs), 1)
-        u_streak = calculate_streak([x[0] for x in u_runs])
-        board_rows.append({
-            "Runner": u_name,
-            "Team Crew": u_tm or "Independent",
-            "Streak (Days)": u_streak,
-            "Total Miles": u_miles,
-            "Runs": len(u_runs),
-        })
+        df_board = pd.DataFrame(board_rows).sort_values(by=["Total Miles"], ascending=False)
+        st.dataframe(df_board, use_container_width=True, hide_index=True)
 
-    df_board = pd.DataFrame(board_rows).sort_values(by=["Total Miles", "Streak (Days)"], ascending=False)
-    st.dataframe(df_board, use_container_width=True, hide_index=True)
+    with xc_col:
+        st.subheader("🎽 XC 5-Runner Virtual Dual Meet")
+        st.caption("Compares top 5 runners per Team Crew using official 5K PR displacement scoring (lowest score wins).")
+        cur.execute("SELECT DISTINCT team FROM users WHERE team != ''")
+        teams_list = [t[0] for t in cur.fetchall()]
+
+        if len(teams_list) >= 2:
+            t1 = st.selectbox("Home Team Crew", teams_list, index=0)
+            t2 = st.selectbox("Visiting Team Crew", teams_list, index=1)
+
+            def get_crew_5k_runners(tm_name):
+                cur.execute("SELECT username, pr_5k FROM users WHERE team = ?", (tm_name,))
+                valid = []
+                for rn, p5 in cur.fetchall():
+                    sec = parse_time_to_seconds(p5)
+                    if sec and sec > 600:
+                        valid.append((rn, tm_name, sec, p5))
+                return sorted(valid, key=lambda x: x[2])[:5]
+
+            r_t1 = get_crew_5k_runners(t1)
+            r_t2 = get_crew_5k_runners(t2)
+
+            if r_t1 and r_t2:
+                combined = sorted(r_t1 + r_t2, key=lambda x: x[2])
+                score_1, score_2 = 0, 0
+                meet_rows = []
+                for place, (rn, tm, sec, p5_str) in enumerate(combined, start=1):
+                    if tm == t1:
+                        score_1 += place
+                    else:
+                        score_2 += place
+                    meet_rows.append({"Place": f"#{place}", "Runner": rn, "Crew": tm, "5K PR": p5_str})
+
+                s1_col, s2_col = st.columns(2)
+                s1_col.metric(f"{t1} Score", f"{score_1} pts")
+                s2_col.metric(f"{t2} Score", f"{score_2} pts")
+                st.dataframe(pd.DataFrame(meet_rows), use_container_width=True, hide_index=True)
+            else:
+                st.info("Both crews need at least one runner with a saved 5K PR in **Shoes, PRs & Goals**.")
+        else:
+            st.info("Once two different Team Crews join and enter 5K PRs, run a live cross country dual meet here!")
 
 # ---------------------------------------------------------
 # Tab 3: Head-to-Head Rival & Nudges
@@ -616,28 +872,59 @@ with tab_rival:
             st.write(f"**{sender}** ({ts}): _{msg}_")
 
 # ---------------------------------------------------------
-# Tab 4: PR Trophy Case & Team Profile
+# Tab 4: Running Shoe Mileage Tracker, PR Trophy Case & Weekly Goal
 # ---------------------------------------------------------
-with tab_pr:
-    st.subheader("🥇 Personal Records & Team Crew")
-    with st.form("pr_form"):
-        t_in = st.text_input("Team / School Crew", value=user_team)
-        p16 = st.text_input("1600m PR", value=pr_1600, placeholder="e.g., 4:38")
-        p32 = st.text_input("3200m PR", value=pr_3200, placeholder="e.g., 10:05")
-        p5k = st.text_input("5K XC PR", value=pr_5k, placeholder="e.g., 16:42")
-        if st.form_submit_button("Update Profile & PRs"):
-            cur.execute(
-                "UPDATE users SET team = ?, pr_1600 = ?, pr_3200 = ?, pr_5k = ? WHERE username = ?",
-                (t_in.strip(), p16.strip(), p32.strip(), p5k.strip(), username),
-            )
-            conn.commit()
-            if hasattr(conn, "sync"):
-                conn.sync()
-            st.success("Profile and PR Trophy Case updated!")
-            st.rerun()
+with tab_gear:
+    g_left, g_right = st.columns(2)
+
+    with g_left:
+        st.subheader("🥇 Personal Records, Crew & Weekly Goal")
+        with st.form("pr_form"):
+            t_in = st.text_input("Team / School Crew", value=user_team)
+            wg_in = st.number_input("Weekly Mileage Goal (miles)", min_value=1.0, max_value=200.0, value=weekly_goal, step=1.0)
+            p16 = st.text_input("1600m PR", value=pr_1600, placeholder="e.g., 4:38")
+            p32 = st.text_input("3200m PR", value=pr_3200, placeholder="e.g., 10:05")
+            p5k = st.text_input("5K XC PR", value=pr_5k, placeholder="e.g., 16:42")
+            if st.form_submit_button("Save Profile, PRs & Goal"):
+                cur.execute(
+                    "UPDATE users SET team = ?, weekly_goal = ?, pr_1600 = ?, pr_3200 = ?, pr_5k = ? WHERE username = ?",
+                    (t_in.strip(), float(wg_in), p16.strip(), p32.strip(), p5k.strip(), username),
+                )
+                conn.commit()
+                if hasattr(conn, "sync"):
+                    conn.sync()
+                st.success("Profile, PRs, and weekly goal updated!")
+                st.rerun()
+
+    with g_right:
+        st.subheader("👟 Running Shoe Mileage Tracker (400-Mi Alert)")
+        with st.form("add_shoe_form"):
+            s_name = st.text_input("Add New Shoe Pair", placeholder="e.g., Nike Pegasus 41 or Hoka Mach 6")
+            s_init = st.number_input("Starting Miles Already on Shoe", min_value=0.0, max_value=1000.0, value=0.0, step=5.0)
+            if st.form_submit_button("Add Shoe"):
+                if s_name.strip():
+                    cur.execute(
+                        "INSERT INTO shoes (username, shoe_name, initial_miles) VALUES (?, ?, ?)",
+                        (username, s_name.strip(), float(s_init)),
+                    )
+                    conn.commit()
+                    if hasattr(conn, "sync"):
+                        conn.sync()
+                    st.success(f"Added {s_name.strip()}!")
+                    st.rerun()
+
+        if my_shoes:
+            for s_id, s_nm, s_ini in my_shoes:
+                logged_on_shoe = sum(float(r[2]) for r in my_runs if r[5] == s_nm)
+                total_shoe_mi = round(float(s_ini) + logged_on_shoe, 1)
+                status_tag = "⚠️ Replace Soon (400+ mi)" if total_shoe_mi >= 400.0 else "✅ Healthy Cushion"
+                st.write(f"**{s_nm}** — `{total_shoe_mi} / 400 mi` ({status_tag})")
+                st.progress(min(total_shoe_mi / 400.0, 1.0))
+        else:
+            st.info("Add your daily trainers above, then pick them when logging a run to track shoe wear.")
 
 # ---------------------------------------------------------
-# Tab 5: Track Splits Calculator
+# Tab 5: VDOT Race Predictor & Track Splits Calculator
 # ---------------------------------------------------------
 with tab_calc:
-    render_splits_calculator()
+    render_splits_and_vdot_tools(default_5k_pr=pr_5k if pr_5k else "18:30")
