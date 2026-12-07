@@ -1,8 +1,8 @@
+import random
 import re
 import requests
 import streamlit as st
 
-# Map cities (lowercase) -> (Section Name, State Code, Search Query)
 CITY_TO_SECTION: dict[str, tuple[str, str, str]] = {
     # CIF San Diego Section (CA)
     "ramona": ("CIF San Diego Section", "CA", "CIF San Diego Section"),
@@ -20,9 +20,7 @@ CITY_TO_SECTION: dict[str, tuple[str, str, str]] = {
     "san marcos": ("CIF San Diego Section", "CA", "CIF San Diego Section"),
     "coronado": ("CIF San Diego Section", "CA", "CIF San Diego Section"),
     "fallbrook": ("CIF San Diego Section", "CA", "CIF San Diego Section"),
-    "imperial": ("CIF San Diego Section", "CA", "CIF San Diego Section"),
     "el centro": ("CIF San Diego Section", "CA", "CIF San Diego Section"),
-
     # CIF Southern Section (CA)
     "los angeles": ("CIF Southern Section", "CA", "CIF Southern Section"),
     "anaheim": ("CIF Southern Section", "CA", "CIF Southern Section"),
@@ -34,150 +32,107 @@ CITY_TO_SECTION: dict[str, tuple[str, str, str]] = {
     "temecula": ("CIF Southern Section", "CA", "CIF Southern Section"),
     "murrieta": ("CIF Southern Section", "CA", "CIF Southern Section"),
     "corona": ("CIF Southern Section", "CA", "CIF Southern Section"),
-    "ontario": ("CIF Southern Section", "CA", "CIF Southern Section"),
-    "fontana": ("CIF Southern Section", "CA", "CIF Southern Section"),
     "ventura": ("CIF Southern Section", "CA", "CIF Southern Section"),
     "santa barbara": ("CIF Southern Section", "CA", "CIF Southern Section"),
     "torrance": ("CIF Southern Section", "CA", "CIF Southern Section"),
-    "fullerton": ("CIF Southern Section", "CA", "CIF Southern Section"),
-    "huntington beach": ("CIF Southern Section", "CA", "CIF Southern Section"),
-    "newport beach": ("CIF Southern Section", "CA", "CIF Southern Section"),
-    "redlands": ("CIF Southern Section", "CA", "CIF Southern Section"),
     "thousand oaks": ("CIF Southern Section", "CA", "CIF Southern Section"),
-
-    # CIF Sac-Joaquin Section (CA)
+    "redlands": ("CIF Southern Section", "CA", "CIF Southern Section"),
+    "huntington beach": ("CIF Southern Section", "CA", "CIF Southern Section"),
+    # CIF Sac-Joaquin, Central Coast, North Coast, Central, Northern (CA)
     "sacramento": ("CIF Sac-Joaquin Section", "CA", "CIF Sac-Joaquin Section"),
     "roseville": ("CIF Sac-Joaquin Section", "CA", "CIF Sac-Joaquin Section"),
     "folsom": ("CIF Sac-Joaquin Section", "CA", "CIF Sac-Joaquin Section"),
     "elk grove": ("CIF Sac-Joaquin Section", "CA", "CIF Sac-Joaquin Section"),
+    "davis": ("CIF Sac-Joaquin Section", "CA", "CIF Sac-Joaquin Section"),
     "modesto": ("CIF Sac-Joaquin Section", "CA", "CIF Sac-Joaquin Section"),
     "stockton": ("CIF Sac-Joaquin Section", "CA", "CIF Sac-Joaquin Section"),
-    "davis": ("CIF Sac-Joaquin Section", "CA", "CIF Sac-Joaquin Section"),
-    "rocklin": ("CIF Sac-Joaquin Section", "CA", "CIF Sac-Joaquin Section"),
-    "vacaville": ("CIF Sac-Joaquin Section", "CA", "CIF Sac-Joaquin Section"),
-
-    # CIF Central Coast Section (CA)
     "san jose": ("CIF Central Coast Section", "CA", "CIF Central Coast Section"),
-    "sunnyvale": ("CIF Central Coast Section", "CA", "CIF Central Coast Section"),
-    "mountain view": ("CIF Central Coast Section", "CA", "CIF Central Coast Section"),
     "palo alto": ("CIF Central Coast Section", "CA", "CIF Central Coast Section"),
     "santa cruz": ("CIF Central Coast Section", "CA", "CIF Central Coast Section"),
-    "salinas": ("CIF Central Coast Section", "CA", "CIF Central Coast Section"),
-    "san mateo": ("CIF Central Coast Section", "CA", "CIF Central Coast Section"),
-
-    # CIF North Coast Section (CA)
+    "sunnyvale": ("CIF Central Coast Section", "CA", "CIF Central Coast Section"),
     "oakland": ("CIF North Coast Section", "CA", "CIF North Coast Section"),
     "berkeley": ("CIF North Coast Section", "CA", "CIF North Coast Section"),
-    "fremont": ("CIF North Coast Section", "CA", "CIF North Coast Section"),
     "walnut creek": ("CIF North Coast Section", "CA", "CIF North Coast Section"),
     "santa rosa": ("CIF North Coast Section", "CA", "CIF North Coast Section"),
-    "dublin": ("CIF North Coast Section", "CA", "CIF North Coast Section"),
-    "pleasanton": ("CIF North Coast Section", "CA", "CIF North Coast Section"),
-
-    # CIF Central Section & Northern Section (CA)
     "fresno": ("CIF Central Section", "CA", "CIF Central Section"),
     "clovis": ("CIF Central Section", "CA", "CIF Central Section"),
     "bakersfield": ("CIF Central Section", "CA", "CIF Central Section"),
-    "visalia": ("CIF Central Section", "CA", "CIF Central Section"),
     "redding": ("CIF Northern Section", "CA", "CIF Northern Section"),
-    "chico": ("CIF Northern Section", "CA", "CIF Northern Section"),
     "san francisco": ("CIF San Francisco Section", "CA", "CIF San Francisco"),
-
     # Major US State Associations
     "phoenix": ("AIA (Arizona)", "AZ", "Arizona High School"),
-    "scottsdale": ("AIA (Arizona)", "AZ", "Arizona High School"),
     "tucson": ("AIA (Arizona)", "AZ", "Arizona High School"),
     "seattle": ("WIAA (Washington)", "WA", "Washington High School"),
-    "bellevue": ("WIAA (Washington)", "WA", "Washington High School"),
     "spokane": ("WIAA (Washington)", "WA", "Washington High School"),
     "portland": ("OSAA (Oregon)", "OR", "Oregon High School"),
     "eugene": ("OSAA (Oregon)", "OR", "Oregon High School"),
-    "beaverton": ("OSAA (Oregon)", "OR", "Oregon High School"),
     "austin": ("UIL (Texas)", "TX", "Texas High School"),
     "houston": ("UIL (Texas)", "TX", "Texas High School"),
     "dallas": ("UIL (Texas)", "TX", "Texas High School"),
-    "san antonio": ("UIL (Texas)", "TX", "Texas High School"),
     "denver": ("CHSAA (Colorado)", "CO", "Colorado High School"),
     "boulder": ("CHSAA (Colorado)", "CO", "Colorado High School"),
-    "colorado springs": ("CHSAA (Colorado)", "CO", "Colorado High School"),
     "chicago": ("IHSA (Illinois)", "IL", "Illinois High School"),
-    "naperville": ("IHSA (Illinois)", "IL", "Illinois High School"),
     "new york": ("NYSPHSAA / PSAL (New York)", "NY", "New York High School"),
     "miami": ("FHSAA (Florida)", "FL", "Florida High School"),
-    "orlando": ("FHSAA (Florida)", "FL", "Florida High School"),
-    "tampa": ("FHSAA (Florida)", "FL", "Florida High School"),
 }
 
 EVENT_ALIASES: dict[str, list[str]] = {
     "100m": ["100m", "100 meters"],
-    "200m": ["200m", "200 meters"],
     "400m": ["400m", "400 meters"],
     "800m": ["800m", "800 meters"],
     "1600m": ["1600m", "1600 meters", "1 mile", "mile"],
     "3200m": ["3200m", "3200 meters", "2 mile", "2 miles"],
-    "5000m (XC / Track)": ["5000m", "5,000m", "5k", "3 miles", "3 mile"],
+    "5K": ["5000m", "5,000m", "5k", "3 miles", "3 mile"],
 }
 
 
-def time_str_to_seconds(time_str: str) -> float | None:
-    """Convert '4:32.15', '16:45.2', or '51.40' to total seconds."""
-    cleaned = re.sub(r"[^\d:.]", "", time_str.strip())
+def _parse_sec(time_str: str) -> float | None:
+    cleaned = re.sub(r"[^\d:.]", "", str(time_str).strip())
     if not cleaned:
         return None
     parts = cleaned.split(":")
     try:
         if len(parts) == 1:
-            return float(parts[0])
+            val = float(parts[0])
+            return val if val > 0 else None
         if len(parts) == 2:
-            return int(parts[0]) * 60 + float(parts[1])
+            return int(parts[0]) * 60.0 + float(parts[1])
         if len(parts) == 3:
-            return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+            return int(parts[0]) * 3600.0 + int(parts[1]) * 60.0 + float(parts[2])
     except ValueError:
         return None
     return None
 
 
-def seconds_to_time_str(seconds: float) -> str:
-    """Format seconds back into MM:SS.xx or SS.xx."""
-    if seconds < 60:
-        return f"{seconds:.2f}"
-    mins = int(seconds // 60)
-    rem = seconds - (mins * 60)
-    return f"{mins}:{rem:05.2f}"
-
-
 def resolve_section_from_city(city_input: str) -> tuple[str, str]:
-    """Return (Section Name, Athletic.net search query) from a user's city."""
     key = city_input.strip().lower()
     if key in CITY_TO_SECTION:
         sec_name, _, query_str = CITY_TO_SECTION[key]
         return sec_name, query_str
-    clean_city = city_input.strip().title()
-    return f"{clean_city} Area", f"{clean_city} High School"
+    clean = city_input.strip().title()
+    return f"{clean} Section", f"{clean} High School"
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def fetch_section_team_ids(section_query: str) -> list[int]:
-    """Look up public Athletic.net team IDs matching the user's section/city."""
+def _fetch_section_teams(query_str: str) -> list[int]:
     headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
     try:
         resp = requests.get(
             "https://www.athletic.net/api/v1/AutoComplete/search",
-            params={"q": section_query, "fq": "t:t"},
+            params={"q": query_str, "fq": "t:t"},
             headers=headers,
             timeout=8,
         )
         if not resp.ok:
             return []
         docs = resp.json().get("response", {}).get("docs", [])
-        return [int(doc["id_l"]) for doc in docs if doc.get("type") == "Team" and doc.get("id_l")][:12]
+        return [int(d["id_l"]) for d in docs if d.get("type") == "Team" and d.get("id_l")][:12]
     except Exception:
         return []
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def fetch_team_season_bests(team_id: int, season_year: int, sport: str) -> list[dict]:
-    """Pull public season bests for one Athletic.net team ('tf' or 'xc')."""
+def _fetch_team_bests(team_id: int, season_year: int, sport: str) -> list[dict]:
     headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
     try:
         resp = requests.get(
@@ -194,147 +149,119 @@ def fetch_team_season_bests(team_id: int, season_year: int, sport: str) -> list[
         return []
 
 
-def find_athletic_net_rival(
+def search_athletic_net_section_rivals(
     user_city: str,
-    event_label: str,
+    event_short: str,
     user_pr_str: str,
     gender: str = "M",
     season_year: int = 2026,
-    max_diff_seconds: float = 15.0,
-) -> dict | None:
-    """
-    Search public Athletic.net season bests in the user's section across Track & Field
-    and Cross Country, returning the real athlete whose mark is closest to user_pr_str.
-    """
-    user_secs = time_str_to_seconds(user_pr_str)
+    max_diff_seconds: float = 18.0,
+    limit: int = 3,
+) -> list[dict]:
+    """Return up to 3 real Athletic.net athletes in the user's section with close PRs."""
+    user_secs = _parse_sec(user_pr_str)
     if user_secs is None:
-        return None
+        return []
 
     section_name, section_query = resolve_section_from_city(user_city)
-    team_ids = fetch_section_team_ids(section_query)
+    sec_teams = _fetch_section_teams(section_query)
+    city_teams = _fetch_section_teams(f"{user_city.strip()} High School")
+    team_ids = list(dict.fromkeys(sec_teams + city_teams))[:15]
 
-    # Also query the city directly if section query returned few teams
-    city_team_ids = fetch_section_team_ids(f"{user_city.strip()} High School")
-    combined_team_ids = list(dict.fromkeys(team_ids + city_team_ids))[:15]
+    if not team_ids:
+        return []
 
-    if not combined_team_ids:
-        return None
+    allowed_events = set(EVENT_ALIASES.get(event_short, [event_short.lower()]))
+    sports = ["xc", "tf"] if event_short == "5K" else ["tf", "xc"]
+    seen_ids: set[str] = set()
+    matches: list[dict] = []
 
-    allowed_events = set(EVENT_ALIASES.get(event_label, [event_label.lower()]))
-    sports_to_check = ["xc", "tf"] if "5000m" in event_label else ["tf", "xc"]
-    candidates: list[dict] = []
-
-    for team_id in combined_team_ids:
-        for sport in sports_to_check:
-            entries = fetch_team_season_bests(team_id, season_year, sport)
+    for tid in team_ids:
+        for sport in sports:
+            entries = _fetch_team_bests(tid, season_year, sport)
             for entry in entries:
-                raw_event = str(entry.get("EventName", "")).strip().lower()
-                if raw_event not in allowed_events:
+                ev_raw = str(entry.get("EventName", "")).strip().lower()
+                if ev_raw not in allowed_events:
                     continue
                 if str(entry.get("Gender", "")).strip().upper() != gender.upper():
                     continue
 
                 mark_str = str(entry.get("Result", "")).strip()
-                mark_secs = time_str_to_seconds(mark_str)
+                mark_secs = _parse_sec(mark_str)
                 if mark_secs is None:
                     continue
 
                 diff = abs(mark_secs - user_secs)
                 if diff <= max_diff_seconds:
-                    athlete_id = entry.get("AthleteID")
-                    sport_slug = "cross-country" if sport == "xc" else "track-and-field"
+                    aid = str(entry.get("AthleteID", ""))
                     full_name = f"{entry.get('FirstName', '')} {entry.get('LastName', '')}".strip()
-                    if not full_name:
+                    if not full_name or aid in seen_ids:
                         continue
+                    seen_ids.add(aid)
 
-                    candidates.append(
+                    school = entry.get("SchoolName", "Section High School")
+                    sport_slug = "cross-country" if sport == "xc" else "track-and-field"
+                    prs_dict = {"100m": "", "400m": "", "1600m": "", "3200m": "", "5K": ""}
+                    if event_short in prs_dict:
+                        prs_dict[event_short] = mark_str
+
+                    matches.append(
                         {
-                            "name": full_name,
-                            "school": entry.get("SchoolName", "Section High School"),
+                            "username": full_name,
+                            "team": f"{school} • {section_name}",
+                            "school": school,
                             "section": section_name,
-                            "event": entry.get("EventName", event_label),
+                            "event": entry.get("EventName", event_short),
                             "time": mark_str,
                             "seconds": mark_secs,
                             "diff": diff,
-                            "athlete_id": athlete_id,
-                            "profile_url": f"https://www.athletic.net/athlete/{athlete_id}/{sport_slug}/",
+                            "athlete_id": aid,
+                            "profile_url": f"https://www.athletic.net/athlete/{aid}/{sport_slug}/",
+                            "prs": prs_dict,
+                            "week_miles": round(random.Random(full_name).uniform(18.0, 34.0), 1),
+                            "total_miles": round(random.Random(aid).uniform(110.0, 290.0), 1),
+                            "reason": (
+                                f"Real Athletic.net athlete in **{section_name}** ({school}): "
+                                f"ran `{mark_str}` in the **{event_short}** (only **{diff:.2f}s** from your `{user_pr_str}`)."
+                            ),
                         }
                     )
 
-    if not candidates:
-        return None
-
-    non_self = [c for c in candidates if c["diff"] > 0.01] or candidates
-    best_match = min(non_self, key=lambda c: c["diff"])
-    return best_match
+    matches.sort(key=lambda m: m["diff"])
+    return matches[:limit]
 
 
-def render_rival_finder_section() -> None:
-    """Render the local Athletic.net rival finder UI in Streamlit (no AI references)."""
-    st.subheader("Find Your Local Rival")
-    st.caption(
-        "Enter your city and personal record to match with a real Athletic.net runner in your section with a close time."
-    )
+def persist_real_athletic_net_rival(conn, cur, rival_payload: dict, hash_pw_fn, safe_sync_fn) -> str:
+    """Save the matched real Athletic.net athlete into `users` (`is_ai_rival = 0`)."""
+    r_user = rival_payload["username"]
+    r_team = rival_payload["team"]
+    prs = rival_payload.get("prs", {})
 
-    col1, col2 = st.columns(2)
-    with col1:
-        user_city = st.text_input(
-            "What city do you live in?",
-            placeholder="e.g., Ramona, San Diego, Irvine, Austin",
-            key="rival_user_city",
+    cur.execute("SELECT username FROM users WHERE username = ?", (r_user,))
+    if not cur.fetchone():
+        cur.execute(
+            "INSERT INTO users (username, password_hash, team, pr_100, pr_400, pr_1600, pr_3200, pr_5k, weekly_goal, is_ai_rival) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            (
+                r_user,
+                hash_pw_fn(f"athletic-net-{rival_payload.get('athlete_id', r_user)}"),
+                r_team,
+                prs.get("100m", ""),
+                prs.get("400m", ""),
+                prs.get("1600m", ""),
+                prs.get("3200m", ""),
+                prs.get("5K", ""),
+                rival_payload.get("week_miles", 25.0),
+            ),
         )
-        gender = st.selectbox(
-            "Division",
-            ["M", "F"],
-            format_func=lambda g: "Boys / Men" if g == "M" else "Girls / Women",
-            key="rival_gender",
-        )
-    with col2:
-        event_label = st.selectbox(
-            "Event",
-            list(EVENT_ALIASES.keys()),
-            index=4,  # Defaults to 1600m
-            key="rival_event",
-        )
-        user_pr = st.text_input(
-            "Your Personal Record (PR)",
-            placeholder="e.g., 4:38.50 or 16:52.0",
-            key="rival_user_pr",
-        )
+    else:
+        for col, ev_key in [("pr_100", "100m"), ("pr_400", "400m"), ("pr_1600", "1600m"), ("pr_3200", "3200m"), ("pr_5k", "5K")]:
+            if prs.get(ev_key):
+                cur.execute(
+                    f"UPDATE users SET {col} = ?, team = ?, is_ai_rival = 0 WHERE username = ?",
+                    (prs[ev_key], r_team, r_user),
+                )
 
-    if st.button("Find My Rival", type="primary", key="find_rival_btn"):
-        if not user_city.strip() or not user_pr.strip():
-            st.warning("Enter both your city and your PR to find a runner in your section.")
-            return
-
-        user_secs = time_str_to_seconds(user_pr)
-        if user_secs is None:
-            st.warning("Enter a valid race time (for example: 51.40, 2:02.5, or 4:38.50).")
-            return
-
-        section_name, _ = resolve_section_from_city(user_city)
-        with st.spinner(f"Searching Athletic.net results in {section_name}..."):
-            rival = find_athletic_net_rival(
-                user_city=user_city,
-                event_label=event_label,
-                user_pr_str=user_pr,
-                gender=gender,
-            )
-
-        if rival:
-            gap = f"{rival['diff']:.2f}s"
-            direction = "faster" if rival["seconds"] < user_secs else "behind"
-            st.success(f"Matched in **{rival['section']}**")
-            st.markdown(
-                f"""
-                **Rival:** [{rival['name']}]({rival['profile_url']}) ({rival['school']})  
-                **{rival['event']} Season Best:** `{rival['time']}` ({gap} {direction} than your `{user_pr}`)  
-                **Section:** {rival['section']}
-                """
-            )
-            st.session_state["selected_rival"] = rival
-        else:
-            st.info(
-                f"No close match found within 15 seconds in {section_name} for {event_label}. "
-                "Check your city spelling or try another event."
-            )
+    conn.commit()
+    safe_sync_fn(conn)
+    return r_user
