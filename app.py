@@ -1,11 +1,14 @@
 import hashlib
+import io
 import math
 import os
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 import libsql_experimental as libsql
 import pandas as pd
+from PIL import Image, ImageDraw, ImageFont
 import streamlit as st
+import streamlit.components.v1 as components
 
 st.set_page_config(
     page_title="Running Rivals | VDOT, Splits, Streaks & XC Leaderboards",
@@ -39,7 +42,9 @@ def init_db():
             pr_3200 TEXT DEFAULT '',
             pr_5k TEXT DEFAULT '',
             rival TEXT DEFAULT '',
-            weekly_goal REAL DEFAULT 25.0
+            weekly_goal REAL DEFAULT 25.0,
+            goal_race_name TEXT DEFAULT '',
+            goal_race_date TEXT DEFAULT ''
         )
     """)
     cur.execute("""
@@ -50,7 +55,11 @@ def init_db():
             miles REAL NOT NULL,
             minutes REAL NOT NULL,
             notes TEXT DEFAULT '',
-            shoe TEXT DEFAULT ''
+            shoe TEXT DEFAULT '',
+            start_lat REAL DEFAULT NULL,
+            start_lon REAL DEFAULT NULL,
+            end_lat REAL DEFAULT NULL,
+            end_lon REAL DEFAULT NULL
         )
     """)
     cur.execute("""
@@ -70,10 +79,24 @@ def init_db():
             initial_miles REAL DEFAULT 0.0
         )
     """)
-    # Safe column migrations for existing databases
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS kudos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL,
+            giver TEXT NOT NULL,
+            UNIQUE(run_id, giver)
+        )
+    """)
+
     for alter_sql in [
         "ALTER TABLE users ADD COLUMN weekly_goal REAL DEFAULT 25.0",
+        "ALTER TABLE users ADD COLUMN goal_race_name TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN goal_race_date TEXT DEFAULT ''",
         "ALTER TABLE runs ADD COLUMN shoe TEXT DEFAULT ''",
+        "ALTER TABLE runs ADD COLUMN start_lat REAL DEFAULT NULL",
+        "ALTER TABLE runs ADD COLUMN start_lon REAL DEFAULT NULL",
+        "ALTER TABLE runs ADD COLUMN end_lat REAL DEFAULT NULL",
+        "ALTER TABLE runs ADD COLUMN end_lon REAL DEFAULT NULL",
     ]:
         try:
             cur.execute(alter_sql)
@@ -140,6 +163,67 @@ def format_seconds_to_pace(sec: float, include_hundredths: bool = False) -> str:
 
 
 # ---------------------------------------------------------
+# AdSense Display Slot Helper (Activate Once Approved)
+# ---------------------------------------------------------
+def render_adsense_slot(ad_slot_id: str = ""):
+    """
+    Once Google AdSense changes runningrivels.com from 'Getting ready' to 'Ready',
+    create a Responsive Display Ad unit in AdSense and pass its numeric slot ID here.
+    """
+    if not ad_slot_id:
+        return
+    html_code = f"""
+    <div style="text-align:center; margin: 8px 0;">
+      <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-8959255234600715"
+           crossorigin="anonymous"></script>
+      <ins class="adsbygoogle"
+           style="display:block"
+           data-ad-client="ca-pub-8959255234600715"
+           data-ad-slot="{ad_slot_id}"
+           data-ad-format="auto"
+           data-full-width-responsive="true"></ins>
+      <script>(adsbygoogle = window.adsbygoogle || []).push({{}});</script>
+    </div>
+    """
+    components.html(html_code, height=110)
+
+
+# ---------------------------------------------------------
+# Shareable 1080x1920 Story Card PNG Generator
+# ---------------------------------------------------------
+def generate_story_card_png(title: str, subtitle: str, rows: list[tuple[str, str]]) -> bytes:
+    img = Image.new("RGB", (1080, 1920), color=(11, 19, 43))
+    draw = ImageDraw.Draw(img)
+
+    try:
+        font_lg = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 64)
+        font_md = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 44)
+        font_sm = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 34)
+    except Exception:
+        font_lg = ImageFont.load_default()
+        font_md = ImageFont.load_default()
+        font_sm = ImageFont.load_default()
+
+    # Accent header bar
+    draw.rectangle([60, 120, 1020, 320], fill=(28, 37, 65), outline=(56, 189, 248), width=4)
+    draw.text((100, 155), title, fill=(248, 250, 252), font=font_lg)
+    draw.text((100, 240), subtitle, fill=(56, 189, 248), font=font_sm)
+
+    y = 400
+    for label, val in rows:
+        draw.rounded_rectangle([60, y, 1020, y + 185], radius=24, fill=(28, 37, 65))
+        draw.text((100, y + 32), label, fill=(148, 163, 184), font=font_sm)
+        draw.text((100, y + 92), val, fill=(248, 250, 252), font=font_md)
+        y += 225
+
+    draw.text((280, 1780), "runningrivels.com", fill=(56, 189, 248), font=font_md)
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------
 # Jack Daniels VDOT Formula Engine
 # ---------------------------------------------------------
 def compute_vdot(distance_meters: float, time_seconds: float) -> float:
@@ -164,10 +248,7 @@ def predict_race_seconds_from_vdot(vdot: float, target_meters: float) -> float:
 
 def pace_per_mile_from_vo2_fraction(vdot: float, fraction: float) -> float:
     target_vo2 = vdot * fraction
-    # Invert VO2 = -4.60 + 0.182258*v + 0.000104*v^2
-    a = 0.000104
-    b = 0.182258
-    c = -4.60 - target_vo2
+    a, b, c = 0.000104, 0.182258, -4.60 - target_vo2
     disc = max(b * b - 4 * a * c, 0.0)
     v_m_per_min = (-b + math.sqrt(disc)) / (2 * a)
     meters_per_sec = v_m_per_min / 60.0
@@ -175,7 +256,7 @@ def pace_per_mile_from_vo2_fraction(vdot: float, fraction: float) -> float:
 
 
 # ---------------------------------------------------------
-# GPX File Parser with Mile Splits & 200m Home Privacy Trim
+# GPX File Parser with Mile Splits, Privacy Trim & Route Match
 # ---------------------------------------------------------
 def haversine_meters(lat1, lon1, lat2, lon2) -> float:
     r_lat1, r_lon1 = map(math.radians, (lat1, lon1))
@@ -244,7 +325,6 @@ def parse_gpx_file(uploaded_file):
                 })
             current_mile += 1
 
-    # Partial final mile split if > 0.15 miles remaining
     rem_meters = total_meters - (current_mile - 1) * 1609.344
     if rem_meters > 240 and points[-1][2] and mile_start_time:
         rem_miles = rem_meters / 1609.344
@@ -267,7 +347,6 @@ def parse_gpx_file(uploaded_file):
         minutes = 0.0
         run_date = datetime.now().date()
 
-    # Privacy trim: strip first 200m and last 200m from displayed map coordinates
     trimmed_coords = [
         (points[i][0], points[i][1])
         for i in range(len(points))
@@ -284,9 +363,40 @@ def parse_gpx_file(uploaded_file):
         "minutes": minutes,
         "date": run_date,
         "title": title,
+        "start_lat": points[0][0],
+        "start_lon": points[0][1],
+        "end_lat": points[-1][0],
+        "end_lon": points[-1][1],
         "map_df": pd.DataFrame(trimmed_coords, columns=["lat", "lon"]),
         "splits_df": pd.DataFrame(mile_splits),
     }
+
+
+def find_matched_course_comparison(my_runs, new_miles, new_minutes, s_lat, s_lon, e_lat, e_lon):
+    if s_lat is None or e_lat is None:
+        return None
+    matches = []
+    for r in my_runs:
+        # r: (id, run_date, miles, minutes, notes, shoe, start_lat, start_lon, end_lat, end_lon)
+        if r[6] is not None and r[8] is not None:
+            dist_diff = abs(float(r[2]) - new_miles)
+            start_gap = haversine_meters(s_lat, s_lon, float(r[6]), float(r[7]))
+            end_gap = haversine_meters(e_lat, e_lon, float(r[8]), float(r[9]))
+            if dist_diff <= 0.25 and start_gap <= 150.0 and end_gap <= 150.0:
+                matches.append(r)
+
+    if not matches:
+        return None
+
+    prev = matches[0]
+    prev_sec = float(prev[3]) * 60.0
+    curr_sec = new_minutes * 60.0
+    diff_sec = round(prev_sec - curr_sec)
+    if diff_sec > 0:
+        return f"Course Match #{len(matches) + 1}: {diff_sec}s faster than your {prev[1]} run on this route!"
+    elif diff_sec < 0:
+        return f"Course Match #{len(matches) + 1}: {abs(diff_sec)}s slower than your {prev[1]} run on this route."
+    return f"Course Match #{len(matches) + 1}: Exact tie with your {prev[1]} effort!"
 
 
 # ---------------------------------------------------------
@@ -331,31 +441,32 @@ def render_help_center(webhook_url: str = ""):
             )
 
         with h_garmin:
-            st.markdown("**Import `.GPX` Workouts with Mile Splits**")
+            st.markdown("**Import `.GPX` Workouts with Course Matching**")
             st.markdown(
                 "- **Garmin Connect:** Open run → **⚙️ Gear Icon** → **Export to GPX**.\n"
                 "- **Strava:** Open run → **`•••` menu** → **Export GPX**.\n"
-                "- **Privacy Built-In:** Route previews automatically trim the first and last **200 meters** so your home address stays hidden."
+                "- **Course Matching & Privacy:** Uploading the same loop compares your time against past efforts, while trimming the first & last 200m on maps."
             )
 
         with h_vdot:
             st.markdown("**VDOT Training Zones & XC Dual Meets**")
             st.markdown(
-                "- **Easy (E):** Conversational recovery & daily mileage (`62–70%` VDOT).\n"
-                "- **Threshold (T):** Comfortably hard tempo pace (`~88%` VDOT).\n"
-                "- **Interval (I):** 3–5 min VO2max repeats (`~98–100%` VDOT).\n"
-                "- **Repetition (R):** Fast 200m–400m economy reps (`~105%` VDOT).\n"
-                "- **XC Virtual Dual Meet:** Scores top 5 runners per Team Crew (`1+2+3+4+5`, lowest score wins)."
+                "- **Easy (E):** Daily & long runs (`62–70%` VDOT).\n"
+                "- **Threshold (T):** Tempo pace (`~88%` VDOT).\n"
+                "- **Interval (I):** VO2max repeats (`~98–100%` VDOT).\n"
+                "- **Repetition (R):** Fast 200m–400m speed work (`~105%` VDOT).\n"
+                "- **XC Virtual Dual Meet:** Top-5 displacement scoring (`1+2+3+4+5`, lowest score wins)."
             )
 
 
 # ---------------------------------------------------------
-# Track Splits & VDOT Training Calculator
+# Track Splits, Live Audio Beep Timer & VDOT Calculator
 # ---------------------------------------------------------
 def render_splits_and_vdot_tools(default_5k_pr: str = "18:30"):
-    sub_splits, sub_vdot = st.tabs([
+    sub_splits, sub_vdot, sub_timer = st.tabs([
         "⏱️ Track Lap Splits",
         "📈 VDOT Race Predictor & Workout Builder",
+        "🔊 Live Track Split Timer",
     ])
 
     with sub_splits:
@@ -381,6 +492,7 @@ def render_splits_and_vdot_tools(default_5k_pr: str = "18:30"):
 
         if not total_seconds or total_seconds <= 0:
             st.warning("Enter your goal time as MM:SS (for example, 4:45 or 17:30).")
+            lap_400_sec = 75.0
         else:
             sec_per_meter = total_seconds / total_meters
             lap_400_sec = sec_per_meter * 400
@@ -473,6 +585,79 @@ def render_splits_and_vdot_tools(default_5k_pr: str = "18:30"):
                 rep_200 = (rep_pace / 1609.344) * 200.0
                 st.info(f"**Workout:** 2 mi Easy warm-up + drills → **8 × 200m @ {format_seconds_to_pace(rep_200, True)}** (200m walk/jog recovery) → 1.5 mi Easy cool-down.")
 
+    with sub_timer:
+        st.caption("Track-side split stopwatch with automatic audio beep every target lap.")
+        target_lap_sec = st.number_input("Target Lap Beep Interval (seconds)", min_value=15.0, max_value=600.0, value=round(lap_400_sec, 1), step=0.5)
+        timer_html = f"""
+        <div style="background:#1c2541; color:#f8fafc; padding:18px; border-radius:12px; font-family:sans-serif;">
+          <div style="font-size:42px; font-weight:bold; text-align:center; margin-bottom:12px;" id="clock">00:00.0</div>
+          <div style="display:flex; gap:10px; justify-content:center; margin-bottom:14px;">
+            <button onclick="startTimer()" style="background:#22c55e; color:#000; border:none; padding:10px 18px; border-radius:8px; font-weight:bold; cursor:pointer;">Start</button>
+            <button onclick="recordLap()" style="background:#38bdf8; color:#000; border:none; padding:10px 18px; border-radius:8px; font-weight:bold; cursor:pointer;">Record Lap</button>
+            <button onclick="resetTimer()" style="background:#ef4444; color:#fff; border:none; padding:10px 18px; border-radius:8px; font-weight:bold; cursor:pointer;">Reset</button>
+          </div>
+          <div id="laps" style="font-size:15px; max-height:160px; overflow-y:auto;"></div>
+        </div>
+        <script>
+          let startTime = 0, elapsed = 0, timerId = null, lastLapTime = 0, lapCount = 0, lastBeepIndex = 0;
+          const targetBeepMs = {target_lap_sec} * 1000;
+
+          function playBeep() {{
+            try {{
+              const ctx = new (window.AudioContext || window.webkitAudioContext)();
+              const osc = ctx.createOscillator();
+              osc.type = 'sine';
+              osc.frequency.setValueAtTime(880, ctx.currentTime);
+              osc.connect(ctx.destination);
+              osc.start();
+              osc.stop(ctx.currentTime + 0.2);
+            }} catch(e) {{}}
+          }}
+
+          function fmt(ms) {{
+            const totalSec = ms / 1000;
+            const m = Math.floor(totalSec / 60);
+            const s = (totalSec % 60).toFixed(1).padStart(4, '0');
+            return String(m).padStart(2, '0') + ':' + s;
+          }}
+
+          function update() {{
+            const now = Date.now();
+            elapsed = now - startTime;
+            document.getElementById('clock').innerText = fmt(elapsed);
+            const beepIdx = Math.floor(elapsed / targetBeepMs);
+            if (beepIdx > lastBeepIndex) {{
+              lastBeepIndex = beepIdx;
+              playBeep();
+            }}
+          }}
+
+          function startTimer() {{
+            if (timerId) return;
+            startTime = Date.now() - elapsed;
+            timerId = setInterval(update, 50);
+          }}
+
+          function recordLap() {{
+            if (!elapsed) return;
+            lapCount += 1;
+            const split = elapsed - lastLapTime;
+            lastLapTime = elapsed;
+            const div = document.getElementById('laps');
+            div.innerHTML = '<div><b>Lap ' + lapCount + ':</b> ' + fmt(split) + ' (Total: ' + fmt(elapsed) + ')</div>' + div.innerHTML;
+          }}
+
+          function resetTimer() {{
+            clearInterval(timerId);
+            timerId = null;
+            elapsed = 0; lastLapTime = 0; lapCount = 0; lastBeepIndex = 0;
+            document.getElementById('clock').innerText = '00:00.0';
+            document.getElementById('laps').innerHTML = '';
+          }}
+        </script>
+        """
+        components.html(timer_html, height=270)
+
 
 # ---------------------------------------------------------
 # App Initialization & Session State
@@ -494,7 +679,7 @@ st.markdown(
 hdr_left, hdr_right = st.columns([4, 1.3])
 with hdr_left:
     st.title("🏃 RUNNING RIVALS")
-    st.caption("Free VDOT Paces • Mile-by-Mile GPX Splits • Shoe Tracker • XC Virtual Dual Meets")
+    st.caption("Free VDOT Paces • Course-Matched GPX Splits • Kudos Feed • XC Dual Meets")
 with hdr_right:
     st.write("")
     active_webhook = ""
@@ -594,13 +779,17 @@ username = st.session_state["user"]
 conn = get_db()
 cur = conn.cursor()
 
-cur.execute("SELECT team, pr_1600, pr_3200, pr_5k, rival, weekly_goal FROM users WHERE username = ?", (username,))
-user_profile = cur.fetchone() or ("", "", "", "", "", 25.0)
-user_team, pr_1600, pr_3200, pr_5k, user_rival, weekly_goal = user_profile
+cur.execute(
+    "SELECT team, pr_1600, pr_3200, pr_5k, rival, weekly_goal, goal_race_name, goal_race_date FROM users WHERE username = ?",
+    (username,),
+)
+user_profile = cur.fetchone() or ("", "", "", "", "", 25.0, "", "")
+user_team, pr_1600, pr_3200, pr_5k, user_rival, weekly_goal, goal_race_name, goal_race_date = user_profile
 weekly_goal = float(weekly_goal) if weekly_goal else 25.0
 
 cur.execute(
-    "SELECT id, run_date, miles, minutes, notes, shoe FROM runs WHERE username = ? ORDER BY run_date DESC, id DESC",
+    "SELECT id, run_date, miles, minutes, notes, shoe, start_lat, start_lon, end_lat, end_lon "
+    "FROM runs WHERE username = ? ORDER BY run_date DESC, id DESC",
     (username,),
 )
 my_runs = cur.fetchall()
@@ -611,7 +800,6 @@ my_shoes = cur.fetchall()
 streak_days = calculate_streak([r[1] for r in my_runs])
 total_miles = round(sum(float(r[2]) for r in my_runs), 1)
 
-# Calculate current Monday-to-Sunday weekly mileage
 today_dt = datetime.now().date()
 week_start = today_dt - timedelta(days=today_dt.weekday())
 week_miles = round(
@@ -631,6 +819,21 @@ with top_r:
         st.session_state["user"] = None
         st.rerun()
 
+# Championship Race Countdown Banner if configured
+if goal_race_name and goal_race_date:
+    try:
+        r_dt = datetime.strptime(str(goal_race_date)[:10], "%Y-%m-%d").date()
+        days_left = (r_dt - today_dt).days
+        if days_left >= 0:
+            taper_mult = 0.6 if days_left <= 7 else (0.8 if days_left <= 14 else 1.0)
+            target_taper_mi = round(weekly_goal * taper_mult, 1)
+            st.info(
+                f"🏁 **{goal_race_name}** in **{days_left} days** ({r_dt}) — "
+                f"Recommended Taper Target This Week: **{target_taper_mi} mi** ({int(taper_mult * 100)}% volume)"
+            )
+    except ValueError:
+        pass
+
 k1, k2, k3, k4 = st.columns(4)
 k1.metric("🔥 Current Streak", f"{streak_days} days")
 k2.metric("📅 This Week", f"{week_miles} / {weekly_goal:.0f} mi")
@@ -640,16 +843,20 @@ k4.metric("⚔️ Locked Rival", user_rival if user_rival else "None set")
 prog_pct = min(week_miles / max(weekly_goal, 1.0), 1.0)
 st.progress(prog_pct, text=f"Weekly Mileage Goal Progress: {int(prog_pct * 100)}%")
 
-tab_log, tab_board, tab_rival, tab_gear, tab_calc = st.tabs([
+# Uncomment and insert your AdSense ad unit ID once AdSense flips to 'Ready':
+# render_adsense_slot("YOUR_AD_SLOT_ID")
+
+tab_log, tab_feed, tab_board, tab_rival, tab_gear, tab_calc = st.tabs([
     "⌚ Log / Import Run",
+    "👊 Crew Activity & Kudos",
     "🏆 Leaderboard & XC Dual Meet",
     "⚔️ Head-to-Head Rival",
-    "👟 Shoes, PRs & Goals",
-    "📈 VDOT & Track Splits",
+    "👟 Shoes, PRs & Taper",
+    "📈 VDOT, Timer & Splits",
 ])
 
 # ---------------------------------------------------------
-# Tab 1: Log Run + Garmin / Apple Watch GPX Mile Splits & Webhook
+# Tab 1: Log Run + Course-Matched GPX Importer & Webhook
 # ---------------------------------------------------------
 with tab_log:
     col_import, col_form = st.columns([1.05, 1])
@@ -658,6 +865,7 @@ with tab_log:
     default_minutes = 24.0
     default_date = datetime.now().date()
     default_notes = ""
+    gpx_coords = (None, None, None, None)
 
     with col_import:
         st.subheader("⌚ Import Watch Workout (.GPX)")
@@ -673,7 +881,21 @@ with tab_log:
                 default_minutes = parsed["minutes"] if parsed["minutes"] > 0 else 24.0
                 default_date = parsed["date"]
                 default_notes = f"Watch GPX: {parsed['title']}"
+                gpx_coords = (parsed["start_lat"], parsed["start_lon"], parsed["end_lat"], parsed["end_lon"])
+
                 st.success(f"Loaded {parsed['miles']} mi in {parsed['minutes']} min ({parsed['date']})")
+
+                course_msg = find_matched_course_comparison(
+                    my_runs,
+                    parsed["miles"],
+                    default_minutes,
+                    parsed["start_lat"],
+                    parsed["start_lon"],
+                    parsed["end_lat"],
+                    parsed["end_lon"],
+                )
+                if course_msg:
+                    st.info(f"🔁 **{course_msg}**")
 
                 if not parsed["splits_df"].empty:
                     st.markdown("**⏱️ Mile-by-Mile Splits (Free)**")
@@ -703,8 +925,20 @@ with tab_log:
             if st.form_submit_button("Save Run"):
                 shoe_val = "" if selected_shoe == "None" else selected_shoe
                 cur.execute(
-                    "INSERT INTO runs (username, run_date, miles, minutes, notes, shoe) VALUES (?, ?, ?, ?, ?, ?)",
-                    (username, str(run_date), float(miles), float(minutes), notes.strip(), shoe_val),
+                    "INSERT INTO runs (username, run_date, miles, minutes, notes, shoe, start_lat, start_lon, end_lat, end_lon) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        username,
+                        str(run_date),
+                        float(miles),
+                        float(minutes),
+                        notes.strip(),
+                        shoe_val,
+                        gpx_coords[0],
+                        gpx_coords[1],
+                        gpx_coords[2],
+                        gpx_coords[3],
+                    ),
                 )
                 conn.commit()
                 if hasattr(conn, "sync"):
@@ -715,7 +949,10 @@ with tab_log:
     if my_runs:
         st.divider()
         st.subheader("📊 Mileage Chart & Manage Recent Runs")
-        df_runs = pd.DataFrame(my_runs, columns=["ID", "Date", "Miles", "Minutes", "Notes", "Shoe"])
+        df_runs = pd.DataFrame(
+            my_runs,
+            columns=["ID", "Date", "Miles", "Minutes", "Notes", "Shoe", "s_lat", "s_lon", "e_lat", "e_lon"],
+        )
         df_runs["Pace"] = df_runs.apply(
             lambda r: f"{format_seconds_to_pace((r['Minutes'] * 60.0) / max(r['Miles'], 0.01))} /mi",
             axis=1,
@@ -735,6 +972,7 @@ with tab_log:
             chosen_del = st.selectbox("Select run to remove", list(del_choices.keys()))
             if st.button("Delete Selected Run"):
                 cur.execute("DELETE FROM runs WHERE id = ? AND username = ?", (del_choices[chosen_del], username))
+                cur.execute("DELETE FROM kudos WHERE run_id = ?", (del_choices[chosen_del],))
                 conn.commit()
                 if hasattr(conn, "sync"):
                     conn.sync()
@@ -742,7 +980,57 @@ with tab_log:
                 st.rerun()
 
 # ---------------------------------------------------------
-# Tab 2: Leaderboard & 5-Runner XC Virtual Dual Meet Simulator
+# Tab 2: Recent Crew Activity Feed & One-Tap Kudos
+# ---------------------------------------------------------
+with tab_feed:
+    st.subheader("👊 Recent Crew & Community Runs")
+    feed_scope = st.radio("Feed Filter", ["My Team Crew", "All Runners"], horizontal=True)
+
+    if feed_scope == "My Team Crew" and user_team:
+        cur.execute("""
+            SELECT r.id, r.username, u.team, r.run_date, r.miles, r.minutes, r.notes
+            FROM runs r
+            JOIN users u ON r.username = u.username
+            WHERE u.team = ?
+            ORDER BY r.run_date DESC, r.id DESC
+            LIMIT 20
+        """, (user_team,))
+    else:
+        cur.execute("""
+            SELECT r.id, r.username, u.team, r.run_date, r.miles, r.minutes, r.notes
+            FROM runs r
+            JOIN users u ON r.username = u.username
+            ORDER BY r.run_date DESC, r.id DESC
+            LIMIT 20
+        """)
+    recent_feed = cur.fetchall()
+
+    if recent_feed:
+        for r_id, r_user, r_team, r_dt, r_mi, r_min, r_note in recent_feed:
+            cur.execute("SELECT COUNT(*) FROM kudos WHERE run_id = ?", (r_id,))
+            k_count = cur.fetchone()[0]
+            pace_str = format_seconds_to_pace((float(r_min) * 60.0) / max(float(r_mi), 0.01))
+
+            fc1, fc2 = st.columns([4.2, 1])
+            with fc1:
+                crew_tag = f"[{r_team}]" if r_team else ""
+                note_txt = f" — _{r_note}_" if r_note else ""
+                st.markdown(f"**{r_user}** {crew_tag} ran **{r_mi} mi** in **{r_min} min** (`{pace_str} /mi`) on `{r_dt}`{note_txt}")
+            with fc2:
+                if st.button(f"👊 Kudos ({k_count})", key=f"kudos_{r_id}"):
+                    try:
+                        cur.execute("INSERT INTO kudos (run_id, giver) VALUES (?, ?)", (r_id, username))
+                        conn.commit()
+                        if hasattr(conn, "sync"):
+                            conn.sync()
+                        st.rerun()
+                    except Exception:
+                        st.toast("You already gave kudos on this run!")
+    else:
+        st.info("No runs logged yet. Log a run to start the activity feed!")
+
+# ---------------------------------------------------------
+# Tab 3: Leaderboard & 5-Runner XC Virtual Dual Meet Simulator
 # ---------------------------------------------------------
 with tab_board:
     b_col, xc_col = st.columns([1.2, 1])
@@ -812,12 +1100,12 @@ with tab_board:
                 s2_col.metric(f"{t2} Score", f"{score_2} pts")
                 st.dataframe(pd.DataFrame(meet_rows), use_container_width=True, hide_index=True)
             else:
-                st.info("Both crews need at least one runner with a saved 5K PR in **Shoes, PRs & Goals**.")
+                st.info("Both crews need at least one runner with a saved 5K PR in **Shoes, PRs & Taper**.")
         else:
             st.info("Once two different Team Crews join and enter 5K PRs, run a live cross country dual meet here!")
 
 # ---------------------------------------------------------
-# Tab 3: Head-to-Head Rival & Nudges
+# Tab 4: Head-to-Head Rival, Nudges & Story Card Export
 # ---------------------------------------------------------
 with tab_rival:
     st.subheader("⚔️ Head-to-Head Rival Matchup")
@@ -846,6 +1134,22 @@ with tab_rival:
         with c_them:
             st.warning(f"**{chosen_rival} (Rival)**\n\n- Total Miles: **{r_miles} mi**\n- Active Streak: **{r_streak} days**")
 
+        story_bytes = generate_story_card_png(
+            "RUNNING RIVALS",
+            f"{username} vs. {chosen_rival}",
+            [
+                (f"{username} — Total Mileage", f"{total_miles} miles ({streak_days}-day streak)"),
+                (f"{chosen_rival} — Total Mileage", f"{r_miles} miles ({r_streak}-day streak)"),
+                ("Team Crew", user_team or "Independent"),
+            ],
+        )
+        st.download_button(
+            label="📸 Download Instagram/TikTok Story Card (PNG)",
+            data=story_bytes,
+            file_name=f"running_rivals_{username}_vs_{chosen_rival}.png",
+            mime="image/png",
+        )
+
         with st.form("nudge_form"):
             nudge_msg = st.text_input("Send a Rival Nudge", value=f"Just logged my miles—your move, {chosen_rival}!")
             if st.form_submit_button("Send Nudge"):
@@ -872,29 +1176,55 @@ with tab_rival:
             st.write(f"**{sender}** ({ts}): _{msg}_")
 
 # ---------------------------------------------------------
-# Tab 4: Running Shoe Mileage Tracker, PR Trophy Case & Weekly Goal
+# Tab 5: Running Shoe Mileage Tracker, PR Trophy Case & Taper Planner
 # ---------------------------------------------------------
 with tab_gear:
     g_left, g_right = st.columns(2)
 
     with g_left:
-        st.subheader("🥇 Personal Records, Crew & Weekly Goal")
+        st.subheader("🥇 Personal Records, Goal Race & Taper")
+        default_race_dt = datetime.now().date() + timedelta(days=21)
+        if goal_race_date:
+            try:
+                default_race_dt = datetime.strptime(str(goal_race_date)[:10], "%Y-%m-%d").date()
+            except ValueError:
+                pass
+
         with st.form("pr_form"):
             t_in = st.text_input("Team / School Crew", value=user_team)
             wg_in = st.number_input("Weekly Mileage Goal (miles)", min_value=1.0, max_value=200.0, value=weekly_goal, step=1.0)
+            gr_name = st.text_input("Target Championship Meet (optional)", value=goal_race_name, placeholder="e.g., League Finals or CIF Prelims")
+            gr_date = st.date_input("Target Meet Date", value=default_race_dt)
             p16 = st.text_input("1600m PR", value=pr_1600, placeholder="e.g., 4:38")
             p32 = st.text_input("3200m PR", value=pr_3200, placeholder="e.g., 10:05")
             p5k = st.text_input("5K XC PR", value=pr_5k, placeholder="e.g., 16:42")
-            if st.form_submit_button("Save Profile, PRs & Goal"):
+            if st.form_submit_button("Save Profile, PRs & Taper Plan"):
                 cur.execute(
-                    "UPDATE users SET team = ?, weekly_goal = ?, pr_1600 = ?, pr_3200 = ?, pr_5k = ? WHERE username = ?",
-                    (t_in.strip(), float(wg_in), p16.strip(), p32.strip(), p5k.strip(), username),
+                    "UPDATE users SET team = ?, weekly_goal = ?, goal_race_name = ?, goal_race_date = ?, pr_1600 = ?, pr_3200 = ?, pr_5k = ? WHERE username = ?",
+                    (t_in.strip(), float(wg_in), gr_name.strip(), str(gr_date), p16.strip(), p32.strip(), p5k.strip(), username),
                 )
                 conn.commit()
                 if hasattr(conn, "sync"):
                     conn.sync()
-                st.success("Profile, PRs, and weekly goal updated!")
+                st.success("Profile, PRs, and Taper Plan updated!")
                 st.rerun()
+
+        pr_story = generate_story_card_png(
+            "PR TROPHY CASE",
+            f"{username} • {user_team or 'Running Rivals'}",
+            [
+                ("1600m Personal Record", pr_1600 or "Not set"),
+                ("3200m Personal Record", pr_3200 or "Not set"),
+                ("5K Cross Country PR", pr_5k or "Not set"),
+                ("Active Running Streak", f"{streak_days} Days ({total_miles} Lifetime Miles)"),
+            ],
+        )
+        st.download_button(
+            label="📸 Download PR Trophy Story Card (PNG)",
+            data=pr_story,
+            file_name=f"running_rivals_prs_{username}.png",
+            mime="image/png",
+        )
 
     with g_right:
         st.subheader("👟 Running Shoe Mileage Tracker (400-Mi Alert)")
@@ -924,7 +1254,7 @@ with tab_gear:
             st.info("Add your daily trainers above, then pick them when logging a run to track shoe wear.")
 
 # ---------------------------------------------------------
-# Tab 5: VDOT Race Predictor & Track Splits Calculator
+# Tab 6: VDOT Race Predictor, Track Splits & Live Beep Timer
 # ---------------------------------------------------------
 with tab_calc:
     render_splits_and_vdot_tools(default_5k_pr=pr_5k if pr_5k else "18:30")
