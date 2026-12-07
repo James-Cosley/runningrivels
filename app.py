@@ -6,9 +6,14 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 import libsql_experimental as libsql
 import pandas as pd
-from PIL import Image, ImageDraw, ImageFont
 import streamlit as st
 import streamlit.components.v1 as components
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
 
 st.set_page_config(
     page_title="Running Rivals | VDOT, GAP Splits, Streaks & XC Leaderboards",
@@ -20,18 +25,20 @@ st.set_page_config(
 # ---------------------------------------------------------
 # Database & Schema Migration Helpers
 # ---------------------------------------------------------
-def get_db():
+def get_db(sync_first: bool = False):
     url = os.environ.get("TURSO_DATABASE_URL", "")
     token = os.environ.get("TURSO_AUTH_TOKEN", "")
     if url and token:
         conn = libsql.connect("runningrivels.db", sync_url=url, auth_token=token)
-        conn.sync()
+        if sync_first and hasattr(conn, "sync"):
+            conn.sync()
         return conn
     return libsql.connect("runningrivels.db")
 
 
+@st.cache_resource
 def init_db():
-    conn = get_db()
+    conn = get_db(sync_first=True)
     cur = conn.cursor()
     cur.execute("""
         CREATE TABLE IF NOT EXISTS users (
@@ -119,6 +126,7 @@ def init_db():
     conn.commit()
     if hasattr(conn, "sync"):
         conn.sync()
+    return True
 
 
 def hash_password(pw: str) -> str:
@@ -200,7 +208,9 @@ def render_adsense_slot(ad_slot_id: str = ""):
 # ---------------------------------------------------------
 # Shareable 1080x1920 Story Card PNG Generator
 # ---------------------------------------------------------
-def generate_story_card_png(title: str, subtitle: str, rows: list[tuple[str, str]]) -> bytes:
+def generate_story_card_png(title: str, subtitle: str, rows: list[tuple[str, str]]):
+    if not HAS_PIL:
+        return None
     img = Image.new("RGB", (1080, 1920), color=(11, 19, 43))
     draw = ImageDraw.Draw(img)
 
@@ -328,7 +338,6 @@ def parse_gpx_file(uploaded_file):
         total_meters += seg_m
         cum_distances.append(total_meters)
 
-        # Smooth minor GPS elevation noise (> 1.0m step)
         if points[i][3] is not None and points[i - 1][3] is not None:
             d_ele = points[i][3] - points[i - 1][3]
             if d_ele > 1.0:
@@ -375,7 +384,6 @@ def parse_gpx_file(uploaded_file):
         minutes = 0.0
         run_date = datetime.now().date()
 
-    # Grade-Adjusted Flat Pace (approx. ~12 sec/mi faster per 100 ft/mi climb)
     gap_pace_str = ""
     if miles > 0 and minutes > 0:
         actual_pace_sec = (minutes * 60.0) / miles
@@ -783,7 +791,7 @@ if not st.session_state["user"]:
                 u_in = st.text_input("Username")
                 p_in = st.text_input("Password", type="password")
                 if st.form_submit_button("Sign In"):
-                    conn = get_db()
+                    conn = get_db(sync_first=True)
                     cur = conn.cursor()
                     cur.execute(
                         "SELECT username FROM users WHERE username = ? AND password_hash = ?",
@@ -809,7 +817,7 @@ if not st.session_state["user"]:
                     if not new_u.strip() or not new_p:
                         st.error("Username and password are required.")
                     else:
-                        conn = get_db()
+                        conn = get_db(sync_first=True)
                         cur = conn.cursor()
                         cur.execute("SELECT username FROM users WHERE username = ?", (new_u.strip(),))
                         if cur.fetchone():
@@ -873,7 +881,7 @@ if not st.session_state["user"]:
 # Logged-In Dashboard
 # ---------------------------------------------------------
 username = st.session_state["user"]
-conn = get_db()
+conn = get_db(sync_first=True)
 cur = conn.cursor()
 
 cur.execute(
@@ -908,7 +916,6 @@ week_miles = round(
     1,
 )
 
-# Determine Weekly Crown holder in user's Team Crew
 has_weekly_crown = False
 crew_weekly_leader = ""
 if user_team:
@@ -937,7 +944,6 @@ with top_r:
         st.session_state["user"] = None
         st.rerun()
 
-# Overtraining / Recovery Guard Banner (3+ consecutive runs with RPE >= 8)
 if len(my_runs) >= 3:
     last_three_rpe = [int(r[10] or 5) for r in my_runs[:3]]
     if all(x >= 8 for x in last_three_rpe):
@@ -946,7 +952,6 @@ if len(my_runs) >= 3:
             "Consider an Easy recovery run or cross-training day to reduce shin splint / overtraining risk."
         )
 
-# Championship Race Countdown Banner if configured
 if goal_race_name and goal_race_date:
     try:
         r_dt = datetime.strptime(str(goal_race_date)[:10], "%Y-%m-%d").date()
@@ -1326,12 +1331,13 @@ with tab_rival:
                 ("Team Crew", user_team or "Independent"),
             ],
         )
-        st.download_button(
-            label="📸 Download Instagram/TikTok Story Card (PNG)",
-            data=story_bytes,
-            file_name=f"running_rivals_{username}_vs_{chosen_rival}.png",
-            mime="image/png",
-        )
+        if story_bytes:
+            st.download_button(
+                label="📸 Download Instagram/TikTok Story Card (PNG)",
+                data=story_bytes,
+                file_name=f"running_rivals_{username}_vs_{chosen_rival}.png",
+                mime="image/png",
+            )
 
         with st.form("nudge_form"):
             nudge_msg = st.text_input("Send a Rival Nudge", value=f"Just logged my miles—your move, {chosen_rival}!")
@@ -1402,12 +1408,13 @@ with tab_gear:
                 ("Active Running Streak", f"{streak_days} Days ({total_miles} Lifetime Miles)"),
             ],
         )
-        st.download_button(
-            label="📸 Download PR Trophy Story Card (PNG)",
-            data=pr_story,
-            file_name=f"running_rivals_prs_{username}.png",
-            mime="image/png",
-        )
+        if pr_story:
+            st.download_button(
+                label="📸 Download PR Trophy Story Card (PNG)",
+                data=pr_story,
+                file_name=f"running_rivals_prs_{username}.png",
+                mime="image/png",
+            )
 
     with g_right:
         st.subheader("👟 Running Shoe Mileage Tracker (400-Mi Alert)")
