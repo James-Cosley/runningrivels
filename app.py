@@ -16,12 +16,41 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from rival_matcher import (
-    EVENT_TO_DB_COL,
-    persist_real_athletic_net_rival,
-    resolve_section_from_city,
-    search_athletic_net_section_rivals,
-)
+try:
+    from rival_matcher import (
+        EVENT_TO_DB_COL,
+        persist_real_athletic_net_rival,
+        resolve_section_from_city,
+        search_athletic_net_by_name_or_school,
+        search_athletic_net_section_rivals,
+    )
+except ImportError:
+    import rival_matcher as _rm
+
+    EVENT_TO_DB_COL = getattr(
+        _rm,
+        "EVENT_TO_DB_COL",
+        {
+            "100m": "pr_100",
+            "200m": "pr_200",
+            "400m": "pr_400",
+            "800m": "pr_800",
+            "1200m": "pr_1200",
+            "1600m": "pr_1600",
+            "3 Mile": "pr_3mi",
+            "5K": "pr_5k",
+            "Half Marathon": "pr_half",
+            "Marathon": "pr_marathon",
+        },
+    )
+    persist_real_athletic_net_rival = _rm.persist_real_athletic_net_rival
+    resolve_section_from_city = _rm.resolve_section_from_city
+    search_athletic_net_section_rivals = _rm.search_athletic_net_section_rivals
+    search_athletic_net_by_name_or_school = getattr(
+        _rm,
+        "search_athletic_net_by_name_or_school",
+        lambda q, gender="M", season_year=2026, limit=8: [],
+    )
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -1026,10 +1055,10 @@ def render_help_center(webhook_url: str = ""):
             )
 
         with h_rival:
-            st.markdown("**Verified Section Rival Matchmaking**")
+            st.markdown("**Rival Selection & Closest-Time Fallback**")
             st.markdown(
-                "Enter your city, division, and primary event (100m through Marathon or Custom) to match with "
-                "verified Athletic.net athletes in your section."
+                "Choose any runner directly by name or school, or auto-match by city and PR across 100m through Marathon. "
+                "If your city isn't listed or has no close match, the system automatically pairs you with the closest verified time available."
             )
 
 
@@ -1503,8 +1532,8 @@ if not st.session_state["user"]:
         <div class="hero-card">
             <h2 style="margin-top:0; font-size: 28px; letter-spacing: -0.02em;">Section Rival Matchmaking &amp; Team Performance Platform</h2>
             <p style="font-size: 16px; color: #cbd5e1; margin-bottom: 0; line-height: 1.55;">
-                Enter your city, division, and race mark (100m through Marathon or Custom) to match with verified Athletic.net runners
-                in your athletic section, log workouts with photos, and benchmark head-to-head training volume.
+                Choose your own rival by name or school, or auto-match by city and race mark (100m through Marathon or Custom)
+                with automatic closest-time fallback, publish run logs with photos, and benchmark head-to-head training volume.
             </p>
         </div>
         """,
@@ -1513,7 +1542,7 @@ if not st.session_state["user"]:
 
     cta_c1, cta_c2, cta_c3 = st.columns([2, 1.3, 1.7])
     with cta_c1:
-        if st.button("Find Your Section Rival", type="primary", use_container_width=True):
+        if st.button("Choose or Match Your Rival", type="primary", use_container_width=True):
             st.session_state["show_find_rival_hero"] = True
     with cta_c2:
         if st.button("Sign In / Register", use_container_width=True):
@@ -1521,50 +1550,54 @@ if not st.session_state["user"]:
 
     if st.session_state["show_find_rival_hero"]:
         with st.container(border=True):
-            st.markdown("### Section Rival Matchmaker (Athletic.net Directory)")
-            st.markdown(
-                "Enter your **city**, **division**, and **event mark** to locate verified Athletic.net athletes in your section with comparable race times."
+            st.markdown("### Select or Match Your Rival")
+            match_mode = st.radio(
+                "Selection Mode",
+                ["Auto-Match by City & Time (with Closest-Time Fallback)", "Choose a Specific Rival by Name or School"],
+                horizontal=True,
+                key="guest_rival_mode",
             )
 
-            g_col0, g_col1, g_col2, g_col3 = st.columns([1.3, 1.0, 1.1, 1.2])
-            with g_col0:
-                guest_city = st.text_input(
-                    "City of Residence",
-                    placeholder="e.g., Ramona, San Diego, Irvine",
-                    key="guest_city_in",
+            if "Auto-Match" in match_mode:
+                st.caption(
+                    "Enter your city (optional) and personal best. If your city isn't listed or has no close match, "
+                    "we automatically pair you with the closest verified time available."
                 )
-            with g_col1:
-                guest_gender = st.selectbox(
-                    "Division",
-                    ["M", "F"],
-                    format_func=lambda g: "Boys / Men" if g == "M" else "Girls / Women",
-                    key="guest_gen_sel",
-                )
-            with g_col2:
-                guest_ev = st.selectbox(
-                    "Primary Event",
-                    STANDARD_EVENTS,
-                    index=5,
-                    key="guest_ev_sel",
-                )
-            with g_col3:
-                default_guest_mark = DEFAULT_EVENT_MARKS.get(guest_ev, "4:55")
-                guest_pr = st.text_input("Personal Best / Mark", value=default_guest_mark, key="guest_pr_in")
+                g_col0, g_col1, g_col2, g_col3 = st.columns([1.3, 1.0, 1.1, 1.2])
+                with g_col0:
+                    guest_city = st.text_input(
+                        "City (Optional)",
+                        placeholder="e.g., Ramona, San Diego, or leave blank",
+                        key="guest_city_in",
+                    )
+                with g_col1:
+                    guest_gender = st.selectbox(
+                        "Division",
+                        ["M", "F"],
+                        format_func=lambda g: "Boys / Men" if g == "M" else "Girls / Women",
+                        key="guest_gen_sel",
+                    )
+                with g_col2:
+                    guest_ev = st.selectbox(
+                        "Primary Event",
+                        STANDARD_EVENTS,
+                        index=5,
+                        key="guest_ev_sel",
+                    )
+                with g_col3:
+                    default_guest_mark = DEFAULT_EVENT_MARKS.get(guest_ev, "4:55")
+                    guest_pr = st.text_input("Personal Best / Mark", value=default_guest_mark, key="guest_pr_in")
 
-            guest_custom_ev_name = ""
-            if guest_ev == "Custom":
-                guest_custom_ev_name = st.text_input(
-                    "Custom Event Name (as listed on Athletic.net)",
-                    placeholder="e.g., 3000m, 3200m, 10000m",
-                    key="guest_custom_ev_in",
-                )
+                guest_custom_ev_name = ""
+                if guest_ev == "Custom":
+                    guest_custom_ev_name = st.text_input(
+                        "Custom Event Name",
+                        placeholder="e.g., 3000m, 3200m, 10000m",
+                        key="guest_custom_ev_in",
+                    )
 
-            if st.button("Search Verified Section Rivals", type="primary", use_container_width=True):
-                if not guest_city.strip():
-                    st.warning("Enter your city of residence to resolve your athletic section.")
-                else:
-                    sec_name, _ = resolve_section_from_city(guest_city)
-                    with st.spinner(f"Querying Athletic.net athletes in {sec_name}..."):
+                if st.button("Find Closest Rival", type="primary", use_container_width=True):
+                    with st.spinner("Searching for your closest rival..."):
                         sec_matches = search_athletic_net_section_rivals(
                             user_city=guest_city,
                             event_short=guest_ev,
@@ -1575,22 +1608,96 @@ if not st.session_state["user"]:
                     if sec_matches:
                         conn_g = get_db(sync_first=True)
                         cur_g = conn_g.cursor()
-                        persist_real_athletic_net_rival(conn_g, cur_g, sec_matches[0], hash_password, safe_sync)
+                        for m_item in sec_matches:
+                            persist_real_athletic_net_rival(conn_g, cur_g, m_item, hash_password, safe_sync)
+                        st.session_state["guest_candidate_list"] = sec_matches
                         st.session_state["guest_matched_rival"] = sec_matches[0]
                         st.session_state["pending_pr"] = (guest_ev, guest_pr)
                     else:
-                        st.info(
-                            f"No verified Athletic.net match found within 25 seconds in {sec_name}. Verify city spelling or select another event."
+                        st.warning("Unable to reach Athletic.net right now—switch to **Choose a Specific Rival** above or register below to pick from existing users.")
+
+                if st.session_state.get("guest_candidate_list"):
+                    cand_opts = [
+                        f"{c['username']} — {c['time']} ({c['school']})"
+                        for c in st.session_state["guest_candidate_list"]
+                    ]
+                    picked_idx = st.selectbox(
+                        "Choose from Top Closest Matches",
+                        range(len(cand_opts)),
+                        format_func=lambda i: cand_opts[i],
+                        key="guest_pick_closest_sel",
+                    )
+                    st.session_state["guest_matched_rival"] = st.session_state["guest_candidate_list"][picked_idx]
+
+            else:
+                st.caption("Search any runner by name or high school, or select an existing Running Rivals member.")
+                m_c1, m_c2, m_c3 = st.columns([2.2, 1.0, 1.0])
+                with m_c1:
+                    manual_q = st.text_input(
+                        "Runner Name or School",
+                        placeholder="e.g., Alex Rivera, Ramona High School, Poway...",
+                        key="guest_manual_q",
+                    )
+                with m_c2:
+                    manual_gen = st.selectbox(
+                        "Division",
+                        ["M", "F"],
+                        format_func=lambda g: "Boys / Men" if g == "M" else "Girls / Women",
+                        key="guest_manual_gen",
+                    )
+                with m_c3:
+                    st.write("")
+                    st.write("")
+                    if st.button("Search Runners", type="primary", use_container_width=True):
+                        conn_g = get_db(sync_first=True)
+                        cur_g = conn_g.cursor()
+                        cur_g.execute(
+                            "SELECT username, team, pr_1600, pr_5k FROM users WHERE COALESCE(is_ai_rival, 0) = 0 AND (username LIKE ? OR team LIKE ?) LIMIT 10",
+                            (f"%{manual_q.strip()}%", f"%{manual_q.strip()}%"),
                         )
+                        local_users = [
+                            {
+                                "username": r[0],
+                                "team": r[1] or "Running Rivals Member",
+                                "school": r[1] or "Running Rivals",
+                                "section": "Community Member",
+                                "event": "1600m / 5K",
+                                "time": r[2] or r[3] or "Active",
+                                "profile_url": "https://www.runningrivels.com",
+                                "reason": f"Selected Running Rivals athlete ({r[1] or 'Independent'}).",
+                            }
+                            for r in cur_g.fetchall()
+                        ]
+                        anet_hits = search_athletic_net_by_name_or_school(manual_q, gender=manual_gen)
+                        for item in anet_hits:
+                            persist_real_athletic_net_rival(conn_g, cur_g, item, hash_password, safe_sync)
+                        combined_hits = local_users + anet_hits
+                        if combined_hits:
+                            st.session_state["guest_manual_hits"] = combined_hits
+                            st.session_state["guest_matched_rival"] = combined_hits[0]
+                        else:
+                            st.info("No matching runner found. Try searching a school name or register below to choose from the full directory.")
+
+                if st.session_state.get("guest_manual_hits"):
+                    hit_labels = [
+                        f"{h['username']} ({h['school']} — {h['event']}: {h['time']})"
+                        for h in st.session_state["guest_manual_hits"]
+                    ]
+                    sel_hit = st.selectbox(
+                        "Select Your Rival",
+                        range(len(hit_labels)),
+                        format_func=lambda i: hit_labels[i],
+                        key="guest_manual_pick",
+                    )
+                    st.session_state["guest_matched_rival"] = st.session_state["guest_manual_hits"][sel_hit]
 
             matched = st.session_state.get("guest_matched_rival")
             if matched:
                 st.session_state["pending_rival"] = matched["username"]
                 profile_link = matched.get("profile_url", "https://www.athletic.net")
                 st.success(
-                    f"### Matched Section Rival: **[{matched['username']}]({profile_link})** ({matched['school']})\n"
-                    f"{matched['reason']}\n\n"
-                    f"**Section:** {matched['section']}  |  **{matched.get('event', guest_ev)} Season Best:** `{matched.get('time', '')}`"
+                    f"### Selected Rival: **[{matched['username']}]({profile_link})** ({matched['school']})\n"
+                    f"{matched['reason']}"
                 )
 
                 st.markdown(
@@ -1953,47 +2060,50 @@ tab_rival, tab_converter, tab_log, tab_feed, tab_board, tab_gear, tab_calc = st.
 ])
 
 # ---------------------------------------------------------
-# Tab 1: Section Rival Matchmaking & Head-to-Head Ledger
+# Tab 1: Choose or Auto-Match Rival & Head-to-Head Ledger
 # ---------------------------------------------------------
 with tab_rival:
-    st.subheader("Section Rival Matchmaker & Head-to-Head Comparison")
+    st.subheader("Choose or Auto-Match Your Rival")
     st.caption(
-        "Enter your city, division, and primary event to match with verified Athletic.net runners in your athletic section."
+        "Pick any athlete directly from the directory below, search Athletic.net by runner or school name, "
+        "or auto-match by your PR (automatically falls back to the closest time if your city isn't listed)."
     )
 
-    r_c1, r_c2, r_c3, r_c4 = st.columns([1.3, 1.0, 1.1, 1.1])
-    with r_c1:
-        logged_city = st.text_input(
-            "City of Residence",
-            placeholder="e.g., Ramona, San Diego, Irvine",
-            key="logged_city_in",
-        )
-    with r_c2:
-        logged_gender = st.selectbox(
-            "Division",
-            ["M", "F"],
-            format_func=lambda g: "Boys / Men" if g == "M" else "Girls / Women",
-            key="logged_gen_sel",
-        )
-    with r_c3:
-        logged_ev = st.selectbox(
-            "Event",
-            STANDARD_EVENTS,
-            index=5,
-            key="logged_ev_sel",
-        )
-    with r_c4:
-        st.write("")
-        st.write("")
-        if st.button("Match Section Rival", type="primary", use_container_width=True):
-            target_pr = my_all_prs.get(logged_ev, "")
-            if not logged_city.strip():
-                st.warning("Enter your city of residence above.")
-            elif not target_pr:
-                st.warning(f"Save your {logged_ev} mark under **Athlete Profile, PRs & NCAA** first.")
-            else:
-                sec_name, _ = resolve_section_from_city(logged_city)
-                with st.spinner(f"Querying Athletic.net athletes in {sec_name}..."):
+    logged_match_mode = st.radio(
+        "Rival Selection Method",
+        ["Auto-Match by PR (City + Closest-Time Fallback)", "Search & Add Specific Runner or School"],
+        horizontal=True,
+        key="logged_rival_mode",
+    )
+
+    if "Auto-Match" in logged_match_mode:
+        r_c1, r_c2, r_c3, r_c4 = st.columns([1.3, 1.0, 1.1, 1.1])
+        with r_c1:
+            logged_city = st.text_input(
+                "City (Optional)",
+                placeholder="e.g., Ramona, San Diego, or leave blank",
+                key="logged_city_in",
+            )
+        with r_c2:
+            logged_gender = st.selectbox(
+                "Division",
+                ["M", "F"],
+                format_func=lambda g: "Boys / Men" if g == "M" else "Girls / Women",
+                key="logged_gen_sel",
+            )
+        with r_c3:
+            logged_ev = st.selectbox(
+                "Event",
+                STANDARD_EVENTS,
+                index=5,
+                key="logged_ev_sel",
+            )
+        with r_c4:
+            st.write("")
+            st.write("")
+            if st.button("Find Closest Rival", type="primary", use_container_width=True):
+                target_pr = my_all_prs.get(logged_ev, "") or DEFAULT_EVENT_MARKS.get(logged_ev, "4:55")
+                with st.spinner("Searching for closest verified time..."):
                     found = search_athletic_net_section_rivals(
                         user_city=logged_city,
                         event_short=logged_ev,
@@ -2010,17 +2120,48 @@ with tab_rival:
                     st.session_state["rival_selectbox"] = f"{found[0]['username']} ({found[0]['team']})"
                     st.rerun()
                 else:
-                    st.info(f"No verified Athletic.net match found within 25 seconds in {sec_name}.")
+                    st.info("Select any runner from the directory dropdown below or search by school name.")
+    else:
+        sm1, sm2, sm3 = st.columns([2.2, 1.0, 1.0])
+        with sm1:
+            logged_manual_q = st.text_input(
+                "Search Runner Name or School on Athletic.net",
+                placeholder="e.g., Jordan Smith, Poway High School...",
+                key="logged_manual_q",
+            )
+        with sm2:
+            logged_manual_gen = st.selectbox(
+                "Division",
+                ["M", "F"],
+                format_func=lambda g: "Boys / Men" if g == "M" else "Girls / Women",
+                key="logged_manual_gen",
+            )
+        with sm3:
+            st.write("")
+            st.write("")
+            if st.button("Add & Select Runner", type="primary", use_container_width=True):
+                hits = search_athletic_net_by_name_or_school(logged_manual_q, gender=logged_manual_gen)
+                if hits:
+                    for item in hits:
+                        persist_real_athletic_net_rival(conn, cur, item, hash_password, safe_sync)
+                    st.session_state["section_rival_matches"] = hits[:3]
+                    st.session_state["suggested_rival"] = hits[0]
+                    st.session_state["rival_filter_input"] = ""
+                    st.session_state["rival_selectbox"] = f"{hits[0]['username']} ({hits[0]['team']})"
+                    st.rerun()
+                else:
+                    st.info("No new Athletic.net athlete found for that query—choose from the directory dropdown below.")
 
     if st.session_state.get("section_rival_matches"):
-        st.markdown("**Closest Verified Athletic.net Athletes in Your Section**")
+        st.markdown("**Top Matched Candidates**")
         m_cols = st.columns(len(st.session_state["section_rival_matches"]))
         for idx, cand in enumerate(st.session_state["section_rival_matches"]):
             with m_cols[idx]:
                 with st.container(border=True):
                     st.markdown(f"**#{idx + 1} [{cand['username']}]({cand['profile_url']})**")
                     st.caption(cand["team"])
-                    st.metric(cand["event"], cand["time"], delta=f"{cand['diff']:.2f}s differential")
+                    delta_txt = f"{cand['diff']:.2f}s differential" if cand.get("diff", 0) > 0 else "Selected"
+                    st.metric(cand["event"], cand["time"], delta=delta_txt)
                     if st.button(f"Select {cand['username'].split()[0]}", key=f"sel_sec_riv_{idx}", use_container_width=True):
                         st.session_state["suggested_rival"] = cand
                         st.session_state["rival_selectbox"] = f"{cand['username']} ({cand['team']})"
@@ -2035,7 +2176,7 @@ with tab_rival:
     if "suggested_rival" in st.session_state:
         sug = st.session_state["suggested_rival"]
         st.info(
-            f"**Selected Section Rival:** **{sug['username']}** ({sug['team']}) — {sug['reason']} "
+            f"**Selected Candidate:** **{sug['username']}** ({sug['team']}) — {sug['reason']} "
             f"Click **Lock In Rival** below to activate head-to-head tracking."
         )
 
@@ -2067,7 +2208,7 @@ with tab_rival:
 
         with pick_col:
             chosen_label = st.selectbox(
-                "Select Athlete from Directory",
+                "Choose Any Athlete from Directory",
                 option_labels,
                 index=default_idx,
                 key="rival_selectbox",
@@ -2212,7 +2353,7 @@ with tab_rival:
                 mime="image/png",
             )
     else:
-        st.info("Enter your city above and click **Match Section Rival** to populate verified Athletic.net athletes from your section.")
+        st.info("Use **Find Closest Rival** or **Search & Add Specific Runner** above to add athletes to your directory.")
 
     cur.execute(
         "SELECT sender, message, created_at FROM nudges WHERE receiver = ? ORDER BY id DESC LIMIT 10",
