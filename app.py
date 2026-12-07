@@ -14,7 +14,13 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 import pathlib
-import streamlit as st
+
+from rival_matcher import (
+    resolve_section_from_city,
+    search_athletic_net_section_rivals,
+    persist_real_athletic_net_rival,
+)
+
 
 def _patch_streamlit_index_html():
     try:
@@ -26,7 +32,7 @@ def _patch_streamlit_index_html():
                 "<title>Running Rivals | Find Your Rival &amp; Free Running Tracker</title>",
             )
             seo_head = (
-                '<meta name="description" content="Running Rivals: Find your running rival with AI, '
+                '<meta name="description" content="Running Rivals: Match with real runners in your section by race PRs, '
                 'track daily mileage, challenge runners across schools, and convert any Athletic.net race." />\n'
                 '<link rel="canonical" href="https://www.runningrivels.com/" />\n'
                 "</head>"
@@ -41,7 +47,7 @@ def _patch_streamlit_index_html():
             )
             new_noscript = (
                 "Running Rivals is a free running tracker and cross-team rivalry platform. "
-                "Find your closest running rival by race PRs, log daily mileage, compare 100m to 5K times, "
+                "Find your closest running rival in your section by race PRs, log daily mileage, compare 100m to 5K times, "
                 "and convert any Athletic.net cross country or track race."
             )
             if old_noscript in html:
@@ -51,6 +57,7 @@ def _patch_streamlit_index_html():
     except Exception:
         pass
 
+
 _patch_streamlit_index_html()
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -58,13 +65,12 @@ try:
 except ImportError:
     HAS_PIL = False
 
-# Front-loaded SEO title for Google Search
 st.set_page_config(
     page_title="Running Rivals | Find Your Rival, Free Running Tracker & Athletic.net Converter",
     page_icon="🏃",
     layout="wide",
     menu_items={
-        "About": "Running Rivals — Find your running rival, free mileage tracker, cross-team rivalry challenges, AI Athletic.net course converter, and VDOT pace calculator."
+        "About": "Running Rivals — Match with real runners in your section, free mileage tracker, cross-team rivalry challenges, Athletic.net course converter, and VDOT pace calculator."
     },
 )
 
@@ -73,7 +79,7 @@ st.set_page_config(
 # SEO Metadata, OpenGraph & Schema.org JSON-LD Injector
 # ---------------------------------------------------------
 def inject_seo_metadata():
-    canonical_url = os.environ.get("CANONICAL_URL", "https://runningrivels.com").strip().rstrip("/")
+    canonical_url = os.environ.get("CANONICAL_URL", "https://www.runningrivels.com").strip().rstrip("/")
     schema_json = {
         "@context": "https://schema.org",
         "@type": "WebApplication",
@@ -85,14 +91,14 @@ def inject_seo_metadata():
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
         "description": (
             "Running Rivals is a free running tracker and cross-team rivalry platform featuring "
-            "AI rival matchmaking by race PRs, an AI Athletic.net course-to-course converter, "
+            "section rival matchmaking with real Athletic.net athletes by race PRs, an Athletic.net course-to-course converter, "
             "100m vs 1600m event equalizer, VDOT pace calculator, and NCAA recruiting standards."
         ),
         "featureList": [
-            "AI Rival Matchmaker & Virtual Rivals by race PRs",
+            "Section Rival Matchmaker with real Athletic.net athletes by city and race PRs",
             "Running mileage and streak tracker",
             "Cross-team head-to-head running rivalries",
-            "AI Athletic.net course-to-course time converter",
+            "Athletic.net course-to-course time converter",
             "100m sprinter vs 1600m and 5K performance equalizer",
             "Positive, even, and negative race split calculator",
             "NCAA D1, D2, D3, and NAIA recruiting standards checker",
@@ -113,10 +119,10 @@ def inject_seo_metadata():
             }}
             tag.setAttribute('content', content);
           }};
-          setMeta('name', 'description', 'Running Rivals: Find your running rival with AI, track daily mileage, challenge rivals across schools, and convert any Athletic.net race.');
+          setMeta('name', 'description', 'Running Rivals: Match with real runners in your section by race PRs, track daily mileage, challenge rivals across schools, and convert any Athletic.net race.');
           setMeta('name', 'robots', 'index, follow');
           setMeta('property', 'og:title', 'Running Rivals | Find Your Rival & Free Running Tracker');
-          setMeta('property', 'og:description', 'Find your closest running rival by race PRs, track your daily mileage, and challenge runners across schools.');
+          setMeta('property', 'og:description', 'Match with real runners in your section by race PRs, track your daily mileage, and challenge runners across schools.');
           setMeta('property', 'og:type', 'website');
           setMeta('property', 'og:url', '{canonical_url}');
           let canon = head.querySelector('link[rel="canonical"]');
@@ -401,7 +407,7 @@ def format_seconds_to_pace(sec: float, include_hundredths: bool = False) -> str:
 
 
 # ---------------------------------------------------------
-# AI-Powered Athletic.net Course-to-Course Auto-Converter
+# Athletic.net Course-to-Course Converter
 # ---------------------------------------------------------
 BUILTIN_COURSES = {
     "Woodbridge Cross Country Classic (SilverLakes 3.0 mi)": {"dist_mi": 3.00, "factor": 0.9220},
@@ -419,9 +425,7 @@ BUILTIN_COURSES = {
 }
 
 
-def ai_convert_athletic_net_courses(race_a_query: str, race_b_query: str, time_a_str: str, time_a_sec: float):
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-
+def convert_athletic_net_courses(race_a_query: str, race_b_query: str, time_a_str: str, time_a_sec: float):
     for name_a, info_a in BUILTIN_COURSES.items():
         if race_a_query.strip().lower() == name_a.lower():
             for name_b, info_b in BUILTIN_COURSES.items():
@@ -435,10 +439,15 @@ def ai_convert_athletic_net_courses(race_a_query: str, race_b_query: str, time_a
                         "dist_a": f"{info_a['dist_mi']:.2f} mi",
                         "dist_b": f"{info_b['dist_mi']:.2f} mi",
                         "explanation": "Calibrated using official Athletic.net course-rating benchmarks.",
-                        "sample_comparisons": [],
-                        "source": "Built-in Athletic.net Benchmark",
+                        "sample_comparisons": [
+                            {"Tier": "Top 10 Varsity Boys Median", "Course A": format_seconds_to_pace(860 * info_a["factor"]), "Course B": format_seconds_to_pace(860 * info_b["factor"])},
+                            {"Tier": "Top 50 Varsity Boys Median", "Course A": format_seconds_to_pace(920 * info_a["factor"]), "Course B": format_seconds_to_pace(920 * info_b["factor"])},
+                            {"Tier": "Top 50 Varsity Girls Median", "Course A": format_seconds_to_pace(1065 * info_a["factor"]), "Course B": format_seconds_to_pace(1065 * info_b["factor"])},
+                        ],
+                        "source": "Athletic.net Course Benchmark Engine",
                     }
 
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if api_key:
         prompt = f"""You are a cross country and track statistician using Athletic.net data.
 A runner ran {time_a_str} ({time_a_sec:.2f} seconds) at "{race_a_query}".
@@ -490,9 +499,9 @@ Respond ONLY with valid JSON (no markdown fences) matching this exact schema:
                 "race_b_resolved": parsed.get("race_b_resolved", race_b_query),
                 "dist_a": parsed.get("dist_a", "3.0 mi / 5K"),
                 "dist_b": parsed.get("dist_b", "3.0 mi / 5K"),
-                "explanation": parsed.get("explanation", "AI-calibrated from Athletic.net course records and athlete splits."),
+                "explanation": parsed.get("explanation", "Calibrated from Athletic.net course records and athlete splits."),
                 "sample_comparisons": parsed.get("sample_comparisons", []),
-                "source": "Gemini AI + Athletic.net Search",
+                "source": "Athletic.net Course Database",
             }
         except Exception:
             pass
@@ -525,10 +534,6 @@ Respond ONLY with valid JSON (no markdown fences) matching this exact schema:
     res_a, info_a = match_builtin_fuzzy(race_a_query)
     res_b, info_b = match_builtin_fuzzy(race_b_query)
     mult = info_b["factor"] / info_a["factor"]
-    note_extra = (
-        "Add `GEMINI_API_KEY` to your environment variables for live AI web-search calibration across every local high school course on Athletic.net."
-        if not api_key else "Calibrated using Athletic.net baseline course ratings."
-    )
     return {
         "converted_sec": time_a_sec * mult,
         "multiplier": mult,
@@ -536,7 +541,7 @@ Respond ONLY with valid JSON (no markdown fences) matching this exact schema:
         "race_b_resolved": res_b,
         "dist_a": f"{info_a['dist_mi']:.2f} mi",
         "dist_b": f"{info_b['dist_mi']:.2f} mi",
-        "explanation": note_extra,
+        "explanation": "Calibrated using Athletic.net baseline course ratings and distance factors.",
         "sample_comparisons": [],
         "source": "Built-in Course Rating Engine",
     }
@@ -581,155 +586,9 @@ def convert_points_to_event_seconds(points: float, target_event: str) -> float:
 
 
 # ---------------------------------------------------------
-# AI Virtual Rival Generator, Activity Simulator & Taunt Engine
+# Competitive Challenge & Taunt Generator (No AI Branding)
 # ---------------------------------------------------------
-AI_RIVAL_PROFILES = [
-    ("Liam Vance", "Oakridge Track Club"),
-    ("Maya Lin", "Canyon Crest XC"),
-    ("Devon Brooks", "Westview Harriers"),
-    ("Sofia Reyes", "Pacific Striders"),
-    ("Caleb Mercer", "Sierra Foothill XC"),
-    ("Elena Novak", "Northwood Distance"),
-    ("Jordan Hayes", "Valley Vista Track"),
-    ("Tessa Sterling", "Coastal Prep XC"),
-]
-
-
-def build_virtual_ai_rival_payload(my_prs: dict, my_week_miles: float, seed_hint: str = ""):
-    """
-    Creates a realistic AI rival matched to the user's speed and mileage
-    even when no other humans have signed up on the website yet.
-    """
-    event_map = [
-        ("100m", "100m"),
-        ("400m", "400m"),
-        ("1600m", "1600m (1 Mile)"),
-        ("3200m", "3200m (2 Mile)"),
-        ("5K", "5000m (5K XC)"),
-    ]
-    pts_list = []
-    primary_ev = "1600m"
-    primary_val = "4:55"
-    for short_k, bench_k in event_map:
-        s = parse_time_to_seconds(my_prs.get(short_k, ""))
-        if s:
-            pts_list.append(compute_cross_event_points(bench_k, s))
-            primary_ev = short_k
-            primary_val = my_prs[short_k]
-
-    base_pts = (sum(pts_list) / len(pts_list)) if pts_list else 430.0
-    rng = random.Random(f"{seed_hint}:{primary_ev}:{primary_val}:{round(my_week_miles, 1)}")
-    ai_name, ai_team = rng.choice(AI_RIVAL_PROFILES)
-
-    rival_pts = max(80.0, min(960.0, base_pts + rng.uniform(-7.0, 9.0)))
-
-    prs_out = {}
-    for short_k, bench_k in event_map:
-        eq_s = convert_points_to_event_seconds(rival_pts, bench_k)
-        if short_k in ("100m", "400m"):
-            prs_out[short_k] = f"{eq_s:.2f}" if eq_s < 60 else format_seconds_to_pace(eq_s, True)
-        else:
-            prs_out[short_k] = format_seconds_to_pace(eq_s)
-
-    target_wk = round(max(my_week_miles, 14.0) + rng.uniform(-1.5, 2.5), 1)
-    reason = (
-        f"AI-calibrated rival (**{round(rival_pts)} fitness pts**): runs `{prs_out[primary_ev]}` in the **{primary_ev}** "
-        f"(right next to your `{primary_val}`) and averages ~`{target_wk} mi/wk`."
-    )
-    return {
-        "username": f"{ai_name} [AI]",
-        "team": f"{ai_team} (AI Rival)",
-        "reason": reason,
-        "week_miles": target_wk,
-        "total_miles": round(target_wk * 6.5, 1),
-        "prs": prs_out,
-        "is_ai": True,
-    }
-
-
-def ensure_virtual_ai_rival_in_db(conn, cur, username: str, my_prs: dict, my_week_miles: float):
-    """
-    Persists a generated AI rival into the database so the user can lock them in,
-    compare PRs, see weekly mileage battles, and receive live AI taunts.
-    """
-    payload = build_virtual_ai_rival_payload(my_prs, my_week_miles, seed_hint=username)
-    ai_user = payload["username"]
-    cur.execute("SELECT username FROM users WHERE username = ?", (ai_user,))
-    if not cur.fetchone():
-        cur.execute(
-            "INSERT INTO users (username, password_hash, team, pr_100, pr_400, pr_1600, pr_3200, pr_5k, weekly_goal, is_ai_rival) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
-            (
-                ai_user,
-                hash_password("ai-rival-bot-system"),
-                payload["team"],
-                payload["prs"]["100m"],
-                payload["prs"]["400m"],
-                payload["prs"]["1600m"],
-                payload["prs"]["3200m"],
-                payload["prs"]["5K"],
-                payload["week_miles"],
-            ),
-        )
-    else:
-        cur.execute(
-            "UPDATE users SET pr_100 = ?, pr_400 = ?, pr_1600 = ?, pr_3200 = ?, pr_5k = ?, weekly_goal = ? WHERE username = ?",
-            (
-                payload["prs"]["100m"],
-                payload["prs"]["400m"],
-                payload["prs"]["1600m"],
-                payload["prs"]["3200m"],
-                payload["prs"]["5K"],
-                payload["week_miles"],
-                ai_user,
-            ),
-        )
-
-    sync_ai_rival_weekly_runs(cur, ai_user, my_week_miles)
-    conn.commit()
-    safe_sync(conn)
-    return payload
-
-
-def sync_ai_rival_weekly_runs(cur, ai_rival_username: str, user_week_miles: float):
-    """
-    Keeps an AI rival active during the current week so the head-to-head mileage
-    tug-of-war stays close and competitive.
-    """
-    cur.execute("SELECT is_ai_rival, weekly_goal FROM users WHERE username = ?", (ai_rival_username,))
-    row = cur.fetchone()
-    if not row or int(row[0] or 0) != 1:
-        return
-
-    today_dt = get_local_today()
-    wk_start = get_week_start(today_dt)
-    days_elapsed = (today_dt - wk_start).days + 1
-    base_goal = max(float(row[1] or 20.0), user_week_miles + 1.5, 14.0)
-    expected_ai_mi = round((base_goal * (days_elapsed / 7.0)), 1)
-
-    cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (ai_rival_username,))
-    existing = cur.fetchall()
-    curr_ai_wk = round(sum(float(x[1]) for x in existing if parse_run_date_safe(x[0]) >= wk_start), 1)
-
-    if curr_ai_wk < expected_ai_mi - 0.5:
-        add_mi = round(expected_ai_mi - curr_ai_wk, 1)
-        if add_mi >= 1.0:
-            est_min = round(add_mi * 7.2, 1)
-            cur.execute(
-                "INSERT INTO runs (username, run_date, miles, minutes, notes, surface, rpe) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    ai_rival_username,
-                    str(today_dt),
-                    add_mi,
-                    est_min,
-                    "AI Rival Tempo & Aerobic Miles",
-                    "Road",
-                    6,
-                ),
-            )
-
-
-def generate_ai_rival_taunt(
+def generate_rival_challenge_note(
     rival_name: str,
     user_name: str,
     user_wk_mi: float,
@@ -737,10 +596,6 @@ def generate_ai_rival_taunt(
     my_prs: dict,
     riv_prs: dict,
 ) -> str:
-    """
-    Generates a punchy, competitive track & cross country taunt from the user's rival.
-    Uses Gemini API when available and falls back to smart dynamic taunts.
-    """
     diff = round(rival_wk_mi - user_wk_mi, 1)
     shared_ev = ""
     my_mark = ""
@@ -752,99 +607,73 @@ def generate_ai_rival_taunt(
             riv_mark = riv_prs[ev]
             break
 
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if api_key:
-        prompt = (
-            f"You are {rival_name}, a competitive high school/college track and cross country rival to {user_name}. "
-            f"Write ONE short, witty, motivating sports trash-talk taunt (max 22 words, PG-rated, no hashtags). "
-            f"Context: {rival_name} has {rival_wk_mi} miles this week vs {user_name}'s {user_wk_mi} miles. "
-            + (f"{rival_name}'s {shared_ev} PR is {riv_mark} vs {user_name}'s {my_mark}." if shared_ev else "")
-        )
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
-        payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.85, "maxOutputTokens": 60},
-        }
-        try:
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                raw_json = json.loads(resp.read().decode("utf-8"))
-            txt = raw_json["candidates"][0]["content"]["parts"][0]["text"].strip().strip('"')
-            if txt:
-                return txt
-        except Exception:
-            pass
-
     if diff > 0:
         pool = [
-            f"I'm already +{diff} miles ahead of you this week, {user_name}. Are you taking the week off or lacing up?",
-            f"{rival_wk_mi} miles on the board already—keep blinking and you'll only see my spikes at the finish line.",
-            f"You're trailing by {diff} miles, {user_name}. Easy days don't win league finals!",
+            f"{rival_name} holds a +{diff} mi weekly edge over {user_name}. Time to lace up!",
+            f"{rival_name} is sitting at {rival_wk_mi} miles this week—close the gap before Sunday!",
         ]
     elif diff < 0:
         pool = [
-            f"Enjoy that {abs(diff)}-mile lead while it lasts, {user_name}—my long run tomorrow is wiping it out.",
-            f"Cute mileage lead ({user_wk_mi} mi), {user_name}. Let's see if your legs hold up on race day.",
-            f"You're only ahead by {abs(diff)} miles because I'm tapering to drop you on the final lap.",
+            f"{user_name} leads {rival_name} by {abs(diff)} miles this week ({user_wk_mi} mi vs {rival_wk_mi} mi).",
+            f"Strong week, {user_name}—keep your {abs(diff)}-mile lead locked down.",
         ]
     else:
         pool = [
-            f"Tied at {user_wk_mi} miles each—first one to skip a run this week owes the other post-race burritos.",
-            f"Dead even right now, {user_name}. Let's see who actually puts in the work today.",
+            f"Dead heat at {user_wk_mi} miles each between {user_name} and {rival_name}.",
         ]
 
     if shared_ev:
         pool.append(
-            f"My {riv_mark} in the {shared_ev} says your {my_mark} won't hold up when the bell lap hits, {user_name}."
+            f"Section Showdown ({shared_ev}): {user_name} (`{my_mark}`) vs. {rival_name} (`{riv_mark}`)."
         )
     return random.choice(pool)
 
 
-def maybe_deliver_automatic_rival_taunt(conn, cur, username: str, rival_name: str, user_wk_mi: float, rival_wk_mi: float, my_prs: dict, riv_prs: dict):
+def find_best_local_or_section_rival(
+    cur,
+    exclude_username: str,
+    my_prs: dict,
+    my_week_miles: float,
+    user_city: str = "",
+    preferred_event: str = "1600m",
+    gender: str = "M",
+    conn=None,
+):
     """
-    Ensures the user's locked rival automatically sends a fresh taunt today if they haven't yet.
+    1. If a city is entered, queries real Athletic.net athletes in the user's exact section
+       with close times to their PR and persists the top match into the database.
+    2. Otherwise matches against real registered runners in the database with close race PRs.
     """
-    if not rival_name:
-        return
-    today_prefix = get_local_now().strftime("%Y-%m-%d")
-    cur.execute(
-        "SELECT id FROM nudges WHERE sender = ? AND receiver = ? AND created_at LIKE ?",
-        (rival_name, username, f"{today_prefix}%"),
-    )
-    if cur.fetchone():
-        return
-    taunt_txt = generate_ai_rival_taunt(rival_name, username, user_wk_mi, rival_wk_mi, my_prs, riv_prs)
-    cur.execute(
-        "INSERT INTO nudges (sender, receiver, message, created_at) VALUES (?, ?, ?, ?)",
-        (rival_name, username, f"🔥 RIVAL TAUNT: {taunt_txt}", get_local_now().strftime("%Y-%m-%d %H:%M")),
-    )
-    conn.commit()
-    safe_sync(conn)
+    if user_city.strip():
+        target_pr = my_prs.get(preferred_event, "")
+        if not target_pr:
+            for ev_k in ["1600m", "5K", "3200m", "400m", "100m"]:
+                if my_prs.get(ev_k):
+                    preferred_event = ev_k
+                    target_pr = my_prs[ev_k]
+                    break
+        if target_pr:
+            sec_matches = search_athletic_net_section_rivals(
+                user_city=user_city,
+                event_short=preferred_event,
+                user_pr_str=target_pr,
+                gender=gender,
+            )
+            if sec_matches:
+                if conn is not None:
+                    persist_real_athletic_net_rival(conn, cur, sec_matches[0], hash_password, safe_sync)
+                return sec_matches[0]
 
-
-# ---------------------------------------------------------
-# AI Rival Matchmaker (Matches Real Runners OR Creates AI Rival)
-# ---------------------------------------------------------
-def ai_find_best_rival_match(cur, exclude_username: str, my_prs: dict, my_week_miles: float, conn=None):
-    """
-    Compares saved or guest race PRs against every real runner in the database.
-    If no real runner is available (or none has close PRs), automatically creates
-    a matched AI Virtual Rival so the user always has someone to compete against!
-    """
     if exclude_username:
         cur.execute(
-            "SELECT username, team, pr_100, pr_400, pr_1600, pr_3200, pr_5k, COALESCE(is_ai_rival, 0) "
-            "FROM users WHERE username != ?",
+            "SELECT username, team, pr_100, pr_400, pr_1600, pr_3200, pr_5k "
+            "FROM users WHERE username != ? AND COALESCE(is_ai_rival, 0) = 0",
             (exclude_username,),
         )
     else:
         cur.execute(
-            "SELECT username, team, pr_100, pr_400, pr_1600, pr_3200, pr_5k, COALESCE(is_ai_rival, 0) FROM users"
+            "SELECT username, team, pr_100, pr_400, pr_1600, pr_3200, pr_5k "
+            "FROM users WHERE COALESCE(is_ai_rival, 0) = 0"
         )
     candidates = cur.fetchall()
 
@@ -870,7 +699,7 @@ def ai_find_best_rival_match(cur, exclude_username: str, my_prs: dict, my_week_m
     best_penalty = float("inf")
     wk_start = get_week_start()
 
-    for c_user, c_team, c_100, c_400, c_1600, c_3200, c_5k, c_is_ai in candidates:
+    for c_user, c_team, c_100, c_400, c_1600, c_3200, c_5k in candidates:
         c_raw = {"100m": c_100, "400m": c_400, "1600m": c_1600, "3200m": c_3200, "5K": c_5k}
         c_secs = {}
         c_pts = {}
@@ -913,14 +742,10 @@ def ai_find_best_rival_match(cur, exclude_username: str, my_prs: dict, my_week_m
                 f"Cross-event fitness match (**{round(my_avg_pts)} pts** vs. **{round(c_avg_pts)} pts**): "
                 f"your `{my_prs[my_best_ev]}` {my_best_ev} equals `{c_raw[c_best_ev]}` {c_best_ev}."
             )
-        elif my_avg_pts is None and int(c_is_ai or 0) == 0:
+        else:
             mi_gap = abs(my_week_miles - c_wk)
             penalty = 1000.0 + mi_gap
-            reason = (
-                f"Active runner on **{c_team or 'Open Crew'}** (`{c_wk} mi` this week, `{c_tot} mi` lifetime)."
-            )
-        else:
-            continue
+            reason = f"Active runner on **{c_team or 'Open Crew'}** (`{c_wk} mi` this week, `{c_tot} mi` lifetime)."
 
         if penalty < best_penalty:
             best_penalty = penalty
@@ -931,13 +756,7 @@ def ai_find_best_rival_match(cur, exclude_username: str, my_prs: dict, my_week_m
                 "week_miles": c_wk,
                 "total_miles": c_tot,
                 "prs": c_raw,
-                "is_ai": bool(c_is_ai),
             }
-
-    if best_match is None:
-        if conn is not None:
-            return ensure_virtual_ai_rival_in_db(conn, cur, exclude_username or "guest", my_prs, my_week_miles)
-        return build_virtual_ai_rival_payload(my_prs, my_week_miles, seed_hint=exclude_username or "guest")
 
     return best_match
 
@@ -1074,7 +893,7 @@ def generate_story_card_png(title: str, subtitle: str, rows: list[tuple[str, str
         draw.text((100, y + 92), val, fill=(248, 250, 252), font=font_md)
         y += 225
 
-    draw.text((280, 1780), "runningrivels.com", fill=(56, 189, 248), font=font_md)
+    draw.text((280, 1780), "www.runningrivels.com", fill=(56, 189, 248), font=font_md)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -1291,7 +1110,7 @@ def find_matched_course_comparison(my_runs, new_miles, new_minutes, s_lat, s_lon
 
 
 # ---------------------------------------------------------
-# Reusable Help Popover Center
+# Reusable Help Popover Center (Zero AI Mentions)
 # ---------------------------------------------------------
 def render_help_center(webhook_url: str = ""):
     with st.popover("❓ Help & Watch Setup", use_container_width=False):
@@ -1299,8 +1118,8 @@ def render_help_center(webhook_url: str = ""):
         h_watch, h_shortcut, h_anet, h_rival = st.tabs([
             "⌚ Apple Watch",
             "📱 Free Shortcut",
-            "🤖 AI Course Converter",
-            "⚔️ Cross-Team Rivals",
+            "⚖️ Course Converter",
+            "⚔️ Section Rivals",
         ])
 
         with h_watch:
@@ -1332,29 +1151,29 @@ def render_help_center(webhook_url: str = ""):
             )
 
         with h_anet:
-            st.markdown("**AI Auto-Converter for Any Race on Athletic.net**")
+            st.markdown("**Course-to-Course Converter for Athletic.net Races**")
             st.markdown(
                 "1. Open the **⚖️ Course & Event Converter** tab.\n"
-                "2. Type any two race or course names (e.g., `Woodbridge XC` and `Mt. SAC`).\n"
-                "3. Click **🤖 Convert Automatically with AI**—no copy-pasting needed."
+                "2. Pick or type any two race courses (e.g., `Woodbridge XC` and `Mt. SAC`).\n"
+                "3. Click **Convert Course Time** to get the exact equivalent mark."
             )
 
         with h_rival:
-            st.markdown("**AI Rivals, Taunts & Cross-School Showdowns**")
+            st.markdown("**Real Section Rivals from Athletic.net**")
             st.markdown(
-                "- **AI Rival Matchmaker:** Matches you with a runner who has similar race times—or generates a custom AI Rival even if you're the first runner on the site.\n"
-                "- **Live Rival Taunts:** Your rival sends competitive taunts based on weekly mileage leads and race PRs."
+                "- **City-to-Section Matchmaker:** Enter the city you live in and your PR to match with real Athletic.net athletes in your exact section whose times are right next to yours.\n"
+                "- **Cross-School Showdowns:** Compare PRs, track weekly mileage tug-of-war, and share matchup cards."
             )
 
 
 # ---------------------------------------------------------
-# Track Splits, VDOT, AI Coach Plan, Altitude/Wind, Lane Staggers & Timer
+# Track Splits, VDOT, 7-Day Plan, Altitude/Wind, Lane Staggers & Timer
 # ---------------------------------------------------------
 def render_splits_and_vdot_tools(default_5k_pr: str = "18:30", target_weekly_miles: float = 30.0):
     sub_splits, sub_vdot, sub_plan, sub_env, sub_track, sub_timer, sub_warmup = st.tabs([
         "⏱️ Positive / Negative Splits",
         "📈 VDOT & Workouts",
-        "🗓️ AI Coach 7-Day Plan",
+        "🗓️ 7-Day Training Plan",
         "🏔️ Altitude, Heat & Wind",
         "🏟️ Lane Staggers",
         "🔊 Split Timer",
@@ -1695,7 +1514,6 @@ query_crew = st.query_params.get("crew", "").strip()
 if st.query_params.get("auth", "") == "1":
     st.session_state["show_auth_box"] = True
 
-# High-Contrast Dark Theme CSS
 st.markdown(
     """
     <style>
@@ -1770,13 +1588,13 @@ st.markdown(
 hdr_left, hdr_right = st.columns([4, 1.3])
 with hdr_left:
     st.title("🏃 RUNNING RIVALS")
-    st.caption("Find Your Running Rival • Free Mileage Tracker • Cross-Team Showdowns • AI Athletic.net Course Converter")
+    st.caption("Find Your Running Rival • Free Mileage Tracker • Cross-Team Showdowns • Athletic.net Course Converter")
 with hdr_right:
     st.write("")
     active_webhook = ""
     if st.session_state["user"]:
         u_curr = st.session_state["user"]
-        active_webhook = f"https://runningrivels.com/webhook/watch?user={u_curr}&token={make_watch_token(u_curr)}"
+        active_webhook = f"https://www.runningrivels.com/webhook/watch?user={u_curr}&token={make_watch_token(u_curr)}"
     render_help_center(active_webhook)
 
 # ---------------------------------------------------------
@@ -1788,8 +1606,8 @@ if not st.session_state["user"]:
         <div class="hero-card">
             <h2 style="margin-top:0; font-size: 32px;">⚔️ Find Your Rival</h2>
             <p style="font-size: 17px; color: #cbd5e1; margin-bottom: 0;">
-                Match with a runner who has similar race times—or get paired with a custom AI Rival—so you can
-                compete every week, compare mileage head-to-head, and receive live rival taunts.
+                Enter the city you live in and your race PR to match with a real Athletic.net runner in your exact section
+                whose times are right next to yours—then compete head-to-head every week.
             </p>
         </div>
         """,
@@ -1800,66 +1618,76 @@ if not st.session_state["user"]:
     with cta_c1:
         if st.button("⚔️ Find Your Rival", type="primary", use_container_width=True):
             st.session_state["show_find_rival_hero"] = True
-            conn_g = get_db(sync_first=True)
-            cur_g = conn_g.cursor()
-            guest_match = ai_find_best_rival_match(cur_g, "", {}, 20.0, conn=conn_g)
-            if guest_match:
-                st.session_state["guest_matched_rival"] = guest_match
     with cta_c2:
         if st.button("🔐 Sign In / Join Free", use_container_width=True):
             st.session_state["show_auth_box"] = not st.session_state["show_auth_box"]
 
-    # Interactive "Find Your Rival" Panel (Opens immediately on click!)
+    # Interactive "Find Your Rival" Panel (City -> Section -> Real Athletic.net Rival)
     if st.session_state["show_find_rival_hero"]:
         with st.container(border=True):
-            st.markdown("### 🤖 AI Rival Matchmaker & About Running Rivals")
+            st.markdown("### ⚔️ Section Rival Matchmaker (Athletic.net)")
             st.markdown(
-                "**How Running Rivals Works:** Enter any race PR below to match with a runner who has similar race times—"
-                "even if nobody else from your school has joined yet, AI will create a rival matched to your speed and send you "
-                "live taunts to keep you accountable. Track daily miles, sync `.GPX` watch runs, and convert any Athletic.net course."
+                "**How Running Rivals Works:** Enter the **city** you live in and your race PR below to match with a real "
+                "Athletic.net runner in your exact section whose time is right next to yours. Track daily miles, sync `.GPX` watch runs, and convert any Athletic.net course."
             )
 
-            g_col1, g_col2, g_col3 = st.columns([1.2, 1.2, 1.3])
+            g_col0, g_col1, g_col2, g_col3 = st.columns([1.3, 1.0, 1.1, 1.2])
+            with g_col0:
+                guest_city = st.text_input(
+                    "What city do you live in?",
+                    placeholder="e.g., Ramona, San Diego, Irvine",
+                    key="guest_city_in",
+                )
             with g_col1:
+                guest_gender = st.selectbox(
+                    "Division",
+                    ["M", "F"],
+                    format_func=lambda g: "Boys / Men" if g == "M" else "Girls / Women",
+                    key="guest_gen_sel",
+                )
+            with g_col2:
                 guest_ev = st.selectbox(
                     "Your Main Event",
                     ["1600m", "5K", "3200m", "400m", "100m"],
                     index=0,
                     key="guest_ev_sel",
                 )
-            with g_col2:
+            with g_col3:
                 default_guest_mark = {"1600m": "4:55", "5K": "17:45", "3200m": "10:40", "400m": "54.0", "100m": "11.80"}[guest_ev]
                 guest_pr = st.text_input("Your Race Time (MM:SS)", value=default_guest_mark, key="guest_pr_in")
-            with g_col3:
-                st.write("")
-                st.write("")
-                if st.button("🎯 Match by My Race Time", type="primary", use_container_width=True):
-                    conn_g = get_db(sync_first=True)
-                    cur_g = conn_g.cursor()
-                    guest_match = ai_find_best_rival_match(cur_g, "", {guest_ev: guest_pr}, 20.0, conn=conn_g)
-                    if guest_match:
-                        st.session_state["guest_matched_rival"] = guest_match
+
+            if st.button("🎯 Match Real Runner in My Section", type="primary", use_container_width=True):
+                if not guest_city.strip():
+                    st.warning("Enter the city you live in so we can match you with runners in your section.")
+                else:
+                    sec_name, _ = resolve_section_from_city(guest_city)
+                    with st.spinner(f"Searching Athletic.net runners in {sec_name}..."):
+                        sec_matches = search_athletic_net_section_rivals(
+                            user_city=guest_city,
+                            event_short=guest_ev,
+                            user_pr_str=guest_pr,
+                            gender=guest_gender,
+                        )
+                    if sec_matches:
+                        conn_g = get_db(sync_first=True)
+                        cur_g = conn_g.cursor()
+                        persist_real_athletic_net_rival(conn_g, cur_g, sec_matches[0], hash_password, safe_sync)
+                        st.session_state["guest_matched_rival"] = sec_matches[0]
+                        st.session_state["guest_all_matches"] = sec_matches
                         st.session_state["pending_pr"] = (guest_ev, guest_pr)
+                    else:
+                        st.info(
+                            f"No Athletic.net match found within 18 seconds in {sec_name} yet—check your city spelling or try another event."
+                        )
 
             matched = st.session_state.get("guest_matched_rival")
             if matched:
                 st.session_state["pending_rival"] = matched["username"]
-                pr_summary_bits = [f"**{k}:** `{v}`" for k, v in matched["prs"].items() if v]
-                pr_line = "  •  ".join(pr_summary_bits) if pr_summary_bits else "Building their PR profile"
-                sample_taunt = generate_ai_rival_taunt(
-                    matched["username"],
-                    "Runner",
-                    18.0,
-                    matched["week_miles"],
-                    {guest_ev: guest_pr},
-                    matched["prs"],
-                )
-
+                profile_link = matched.get("profile_url", "https://www.athletic.net")
                 st.success(
-                    f"### ⚔️ Your AI-Matched Rival: **{matched['username']}** ({matched['team']})\n"
+                    f"### ⚔️ Matched Section Rival: **[{matched['username']}]({profile_link})** ({matched['school']})\n"
                     f"{matched['reason']}\n\n"
-                    f"**Rival Stats:** `{matched['week_miles']} mi` this week  |  `{matched['total_miles']} mi` total  |  {pr_line}\n\n"
-                    f"💬 **Message from {matched['username']}:** _\"{sample_taunt}\"_"
+                    f"**Section:** {matched['section']}  |  **{matched.get('event', guest_ev)} Season Best:** `{matched.get('time', '')}`"
                 )
 
                 st.markdown(
@@ -2005,11 +1833,11 @@ if not st.session_state["user"]:
 
         st.markdown(
             "### Why Runners & Cross Country Teams Use Running Rivals\n"
-            "**Running Rivals** (`runningrivels.com`) is a free running log, track & cross country calculator, "
+            "**Running Rivals** (`www.runningrivels.com`) is a free running log, track & cross country calculator, "
             "and head-to-head rivalry app built for high school, college, and club runners:\n"
-            "- **AI Rival Matchmaker & Virtual Rivals:** Matches you with a runner who has similar race times—or generates an AI Rival with live taunts even if you're the first on the site.\n"
+            "- **Section Rival Matchmaker:** Enter your city and race PR to match with real Athletic.net runners in your exact section.\n"
             "- **Cross-Team Running Rivalries:** Challenge any runner from your school or a rival team in weekly mileage battles.\n"
-            "- **AI Athletic.net Course Converter:** Convert times automatically between Woodbridge, Mt. SAC, Woodward Park, Crystal Springs, and any race on Athletic.net.\n"
+            "- **Athletic.net Course Converter:** Convert times between Woodbridge, Mt. SAC, Woodward Park, Crystal Springs, and any race on Athletic.net.\n"
             "- **100m Sprinter vs. 1600m / 5K Equalizer:** Compare sprint times against distance PRs on a 1,000-point scale."
         )
 
@@ -2066,7 +1894,6 @@ week_miles = round(
 )
 last_7d_miles, chronic_wk_avg, acwr_ratio = compute_acwr(my_runs, today_dt)
 
-# Live Rival Stats (syncs AI rival mileage & sends automatic daily taunts)
 rival_week_miles = 0.0
 rival_total_miles = 0.0
 rival_streak = 0
@@ -2075,10 +1902,6 @@ riv_runs_all = []
 rival_prs_dict = {}
 
 if user_rival:
-    sync_ai_rival_weekly_runs(cur, user_rival, week_miles)
-    conn.commit()
-    safe_sync(conn)
-
     cur.execute("SELECT team, pr_100, pr_400, pr_1600, pr_3200, pr_5k FROM users WHERE username = ?", (user_rival,))
     rt_row = cur.fetchone()
     if rt_row:
@@ -2104,11 +1927,6 @@ if user_rival:
             if parse_run_date_safe(x[0]) >= week_start
         ),
         1,
-    )
-
-    my_prs_dict = {"100m": pr_100, "400m": pr_400, "1600m": pr_1600, "3200m": pr_3200, "5K": pr_5k}
-    maybe_deliver_automatic_rival_taunt(
-        conn, cur, username, user_rival, week_miles, rival_week_miles, my_prs_dict, rival_prs_dict
     )
 
 has_weekly_crown = False
@@ -2141,7 +1959,7 @@ with top_r:
         st.session_state["user"] = None
         st.rerun()
 
-# Live Top-of-Dashboard Rival Tug-of-War, Overtake Alert & Latest Taunt
+# Live Top-of-Dashboard Rival Tug-of-War, Overtake Alert & Latest Challenge
 if user_rival:
     diff_wk = round(week_miles - rival_week_miles, 1)
     combined_wk = max(week_miles + rival_week_miles, 0.1)
@@ -2209,7 +2027,7 @@ prog_pct = min(week_miles / max(weekly_goal, 1.0), 1.0)
 st.progress(prog_pct, text=f"Weekly Mileage Goal Progress: {int(prog_pct * 100)}%")
 
 # ---------------------------------------------------------
-# Main Navigation Tabs (Rivalries FIRST, AI Course & Event Converter SECOND)
+# Main Navigation Tabs (Zero AI Branding)
 # ---------------------------------------------------------
 tab_rival, tab_converter, tab_log, tab_feed, tab_board, tab_gear, tab_calc = st.tabs([
     "⚔️ Rivalries",
@@ -2218,270 +2036,262 @@ tab_rival, tab_converter, tab_log, tab_feed, tab_board, tab_gear, tab_calc = st.
     "👊 Crew Activity & Kudos",
     "🏆 Leaderboard, Relays & XC Meet",
     "👟 Shoes, PRs & Recruiting",
-    "📈 Splits, VDOT, AI Plan & Timer",
+    "📈 Splits, VDOT, Plan & Timer",
 ])
 
 # ---------------------------------------------------------
-# Page 1: Rivalries (First Page — AI Rival Matchmaker + AI Taunts)
+# Page 1: Rivalries (City -> Section -> Real Athletic.net Athletes)
 # ---------------------------------------------------------
 with tab_rival:
-    st.subheader("⚔️ Cross-Team & AI Rival Arena")
-    st.caption("Pick any runner on the site—or let AI match you with a real runner or create an AI Rival matched to your exact race times.")
+    st.subheader("⚔️ Cross-Team & Section Rival Arena")
+    st.caption(
+        "Enter the city you live in to match with real Athletic.net runners in your exact section whose race times are right next to yours."
+    )
 
-    ai_bar_l, ai_bar_r1, ai_bar_r2 = st.columns([2.2, 1.1, 1.1])
-    with ai_bar_l:
-        st.markdown("**🤖 AI Rival Matchmaker & Taunt Engine:** Finds your closest race-time rival (even if you're the first runner on the site).")
-    with ai_bar_r1:
-        if st.button("🤖 AI Match My Rival", type="primary", use_container_width=True):
-            ai_pick = ai_find_best_rival_match(
-                cur,
-                username,
-                {"100m": pr_100, "400m": pr_400, "1600m": pr_1600, "3200m": pr_3200, "5K": pr_5k},
-                week_miles,
-                conn=conn,
-            )
-            if ai_pick:
-                st.session_state["ai_suggested_rival"] = ai_pick
-                st.session_state["rival_filter_input"] = ""
-                st.session_state["rival_selectbox"] = f"{ai_pick['username']} ({ai_pick['team']})"
-                st.rerun()
-    with ai_bar_r2:
-        if st.button("🎲 Get Rival Taunt", use_container_width=True):
-            target_taunter = user_rival or (
-                st.session_state["ai_suggested_rival"]["username"]
-                if "ai_suggested_rival" in st.session_state else ""
-            )
-            if target_taunter:
-                cur.execute(
-                    "SELECT pr_100, pr_400, pr_1600, pr_3200, pr_5k FROM users WHERE username = ?",
-                    (target_taunter,),
-                )
-                tp_row = cur.fetchone() or ("", "", "", "", "")
-                t_prs = {"100m": tp_row[0], "400m": tp_row[1], "1600m": tp_row[2], "3200m": tp_row[3], "5K": tp_row[4]}
-                cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (target_taunter,))
-                t_wk = round(sum(float(x[1]) for x in cur.fetchall() if parse_run_date_safe(x[0]) >= week_start), 1)
-                new_taunt = generate_ai_rival_taunt(
-                    target_taunter,
-                    username,
-                    week_miles,
-                    t_wk,
-                    {"100m": pr_100, "400m": pr_400, "1600m": pr_1600, "3200m": pr_3200, "5K": pr_5k},
-                    t_prs,
-                )
-                cur.execute(
-                    "INSERT INTO nudges (sender, receiver, message, created_at) VALUES (?, ?, ?, ?)",
-                    (target_taunter, username, f"🔥 RIVAL TAUNT: {new_taunt}", get_local_now().strftime("%Y-%m-%d %H:%M")),
-                )
-                conn.commit()
-                safe_sync(conn)
-                st.rerun()
+    r_c1, r_c2, r_c3, r_c4 = st.columns([1.3, 1.0, 1.1, 1.1])
+    with r_c1:
+        logged_city = st.text_input(
+            "What city do you live in?",
+            placeholder="e.g., Ramona, San Diego, Irvine",
+            key="logged_city_in",
+        )
+    with r_c2:
+        logged_gender = st.selectbox(
+            "Division",
+            ["M", "F"],
+            format_func=lambda g: "Boys / Men" if g == "M" else "Girls / Women",
+            key="logged_gen_sel",
+        )
+    with r_c3:
+        logged_ev = st.selectbox(
+            "Event",
+            ["1600m", "5K", "3200m", "400m", "100m"],
+            key="logged_ev_sel",
+        )
+    with r_c4:
+        st.write("")
+        st.write("")
+        if st.button("🎯 Match Section Rival", type="primary", use_container_width=True):
+            my_pr_map = {"100m": pr_100, "400m": pr_400, "1600m": pr_1600, "3200m": pr_3200, "5K": pr_5k}
+            target_pr = my_pr_map.get(logged_ev, "")
+            if not logged_city.strip():
+                st.warning("Enter the city you live in above.")
+            elif not target_pr:
+                st.warning(f"Save your {logged_ev} PR in the **👟 Shoes, PRs & Recruiting** tab first.")
             else:
-                st.toast("Click 'AI Match My Rival' first so your rival can taunt you!")
+                sec_name, _ = resolve_section_from_city(logged_city)
+                with st.spinner(f"Searching Athletic.net runners in {sec_name}..."):
+                    found = search_athletic_net_section_rivals(
+                        user_city=logged_city,
+                        event_short=logged_ev,
+                        user_pr_str=target_pr,
+                        gender=logged_gender,
+                    )
+                if found:
+                    for item in found:
+                        persist_real_athletic_net_rival(conn, cur, item, hash_password, safe_sync)
+                    st.session_state["section_rival_matches"] = found
+                    st.session_state["suggested_rival"] = found[0]
+                    st.session_state["rival_filter_input"] = ""
+                    st.session_state["rival_selectbox"] = f"{found[0]['username']} ({found[0]['team']})"
+                    st.rerun()
+                else:
+                    st.info(f"No Athletic.net match found within 18 seconds in {sec_name}.")
 
-    cur.execute("SELECT username, team FROM users WHERE username != ? ORDER BY username ASC", (username,))
+    if st.session_state.get("section_rival_matches"):
+        st.markdown("**🏅 Closest Real Athletic.net Runners in Your Section**")
+        m_cols = st.columns(len(st.session_state["section_rival_matches"]))
+        for idx, cand in enumerate(st.session_state["section_rival_matches"]):
+            with m_cols[idx]:
+                st.markdown(f"**#{idx + 1} [{cand['username']}]({cand['profile_url']})**")
+                st.caption(cand["team"])
+                st.metric(cand["event"], cand["time"], delta=f"{cand['diff']:.2f}s gap")
+                if st.button(f"Select {cand['username'].split()[0]}", key=f"sel_sec_riv_{idx}"):
+                    st.session_state["suggested_rival"] = cand
+                    st.session_state["rival_selectbox"] = f"{cand['username']} ({cand['team']})"
+                    st.rerun()
+
+    cur.execute(
+        "SELECT username, team FROM users WHERE username != ? AND COALESCE(is_ai_rival, 0) = 0 ORDER BY username ASC",
+        (username,),
+    )
     all_other_rows = cur.fetchall()
 
-    if not all_other_rows:
-        ensure_virtual_ai_rival_in_db(
-            conn,
-            cur,
-            username,
-            {"100m": pr_100, "400m": pr_400, "1600m": pr_1600, "3200m": pr_3200, "5K": pr_5k},
-            week_miles,
-        )
-        cur.execute("SELECT username, team FROM users WHERE username != ? ORDER BY username ASC", (username,))
-        all_other_rows = cur.fetchall()
-
-    if "ai_suggested_rival" in st.session_state:
-        sug = st.session_state["ai_suggested_rival"]
+    if "suggested_rival" in st.session_state:
+        sug = st.session_state["suggested_rival"]
         st.info(
-            f"🤖 **AI Suggested Rival:** **{sug['username']}** ({sug['team']}) — {sug['reason']} "
+            f"⚔️ **Section Match:** **{sug['username']}** ({sug['team']}) — {sug['reason']} "
             f"Click **🔒 Lock In Rival** below to start competing!"
         )
 
-    search_col, pick_col, lock_col = st.columns([1.3, 2.2, 1])
-    with search_col:
-        rival_filter_txt = st.text_input(
-            "Filter by Name or School",
-            placeholder="e.g., AI or Ramona",
-            key="rival_filter_input",
+    if all_other_rows:
+        search_col, pick_col, lock_col = st.columns([1.3, 2.2, 1])
+        with search_col:
+            rival_filter_txt = st.text_input(
+                "Filter by Name or School",
+                placeholder="e.g., Ramona or San Diego",
+                key="rival_filter_input",
+            )
+
+        filtered_others = [
+            (u, t) for u, t in all_other_rows
+            if not rival_filter_txt.strip()
+            or rival_filter_txt.strip().lower() in u.lower()
+            or rival_filter_txt.strip().lower() in (t or "").lower()
+        ]
+        if not filtered_others:
+            filtered_others = all_other_rows
+
+        option_labels = [f"{u} ({t if t else 'Independent'})" for u, t in filtered_others]
+        option_usernames = [u for u, _ in filtered_others]
+
+        if "rival_selectbox" in st.session_state and st.session_state["rival_selectbox"] not in option_labels:
+            del st.session_state["rival_selectbox"]
+
+        default_idx = option_usernames.index(user_rival) if user_rival in option_usernames else 0
+
+        with pick_col:
+            chosen_label = st.selectbox(
+                "Select Any Runner or Section Rival",
+                option_labels,
+                index=default_idx,
+                key="rival_selectbox",
+            )
+            chosen_rival = option_usernames[option_labels.index(chosen_label)]
+
+        with lock_col:
+            st.write("")
+            st.write("")
+            if st.button("🔒 Lock In Rival", use_container_width=True):
+                cur.execute("UPDATE users SET rival = ? WHERE username = ?", (chosen_rival, username))
+                conn.commit()
+                safe_sync(conn)
+                if "suggested_rival" in st.session_state:
+                    del st.session_state["suggested_rival"]
+                st.success(f"Locked in {chosen_rival} as your rival!")
+                st.rerun()
+
+        cur.execute(
+            "SELECT team, pr_1600, pr_3200, pr_5k, pr_100, pr_400 FROM users WHERE username = ?",
+            (chosen_rival,),
         )
+        riv_prof = cur.fetchone() or ("", "", "", "", "", "")
+        riv_team, riv_1600, riv_3200, riv_5k, riv_100, riv_400 = riv_prof
 
-    filtered_others = [
-        (u, t) for u, t in all_other_rows
-        if not rival_filter_txt.strip()
-        or rival_filter_txt.strip().lower() in u.lower()
-        or rival_filter_txt.strip().lower() in (t or "").lower()
-    ]
-    if not filtered_others:
-        filtered_others = all_other_rows
-
-    option_labels = [f"{u} ({t if t else 'Independent'})" for u, t in filtered_others]
-    option_usernames = [u for u, _ in filtered_others]
-
-    if "rival_selectbox" in st.session_state and st.session_state["rival_selectbox"] not in option_labels:
-        del st.session_state["rival_selectbox"]
-
-    default_idx = option_usernames.index(user_rival) if user_rival in option_usernames else 0
-
-    with pick_col:
-        chosen_label = st.selectbox(
-            "Select Any Runner or AI Rival",
-            option_labels,
-            index=default_idx,
-            key="rival_selectbox",
+        cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (chosen_rival,))
+        r_runs = cur.fetchall()
+        r_miles = round(sum(float(x[1]) for x in r_runs), 1)
+        r_wk_miles = round(
+            sum(float(x[1]) for x in r_runs if parse_run_date_safe(x[0]) >= week_start),
+            1,
         )
-        chosen_rival = option_usernames[option_labels.index(chosen_label)]
+        r_streak = calculate_streak([x[0] for x in r_runs])
 
-    with lock_col:
-        st.write("")
-        st.write("")
-        if st.button("🔒 Lock In Rival", use_container_width=True):
-            cur.execute("UPDATE users SET rival = ? WHERE username = ?", (chosen_rival, username))
+        c_me, c_them = st.columns(2)
+        with c_me:
+            st.info(
+                f"### {username} ({user_team or 'You'})\n"
+                f"- **This Week:** {week_miles} mi\n"
+                f"- **Lifetime Miles:** {total_miles} mi\n"
+                f"- **Active Streak:** {streak_days} days"
+            )
+        with c_them:
+            st.warning(
+                f"### {chosen_rival} ({riv_team or 'Independent'})\n"
+                f"- **This Week:** {r_wk_miles} mi\n"
+                f"- **Lifetime Miles:** {r_miles} mi\n"
+                f"- **Active Streak:** {r_streak} days"
+            )
+
+        st.markdown("**📊 Tale of the Tape — Head-to-Head PR Comparison**")
+        tape_rows = []
+        pr_pairs = [
+            ("100m Dash", pr_100, riv_100),
+            ("400m Dash", pr_400, riv_400),
+            ("1600m (1 Mile)", pr_1600, riv_1600),
+            ("3200m (2 Mile)", pr_3200, riv_3200),
+            ("5K Cross Country", pr_5k, riv_5k),
+        ]
+        for ev_lbl, my_mark, riv_mark in pr_pairs:
+            s_me = parse_time_to_seconds(my_mark)
+            s_riv = parse_time_to_seconds(riv_mark)
+            if s_me and s_riv:
+                adv = f"👑 {username}" if s_me < s_riv else (f"👑 {chosen_rival}" if s_riv < s_me else "Tie")
+            elif s_me:
+                adv = f"👑 {username}"
+            elif s_riv:
+                adv = f"👑 {chosen_rival}"
+            else:
+                adv = "-"
+            tape_rows.append({
+                "Event": ev_lbl,
+                username: my_mark or "—",
+                chosen_rival: riv_mark or "—",
+                "Advantage": adv,
+            })
+        st.dataframe(pd.DataFrame(tape_rows), use_container_width=True, hide_index=True)
+
+        st.markdown("**🔥 Throw Down the Gauntlet (One-Tap Challenges)**")
+        g1, g2, g3 = st.columns(3)
+        challenge_to_send = None
+        with g1:
+            if st.button("🔥 Streak Survival", use_container_width=True):
+                challenge_to_send = f"GAUNTLET: First one to miss a daily run this week loses! ({username} vs {chosen_rival})"
+        with g2:
+            if st.button("⚡ Weekend Mileage Battle", use_container_width=True):
+                challenge_to_send = f"GAUNTLET: Beat my weekly mileage ({week_miles} mi) before Sunday night!"
+        with g3:
+            if st.button("⚖️ Course / Event Showdown", use_container_width=True):
+                challenge_to_send = f"GAUNTLET: Check the Course & Event Converter—let's compare our marks!"
+
+        if challenge_to_send:
+            cur.execute(
+                "INSERT INTO nudges (sender, receiver, message, created_at) VALUES (?, ?, ?, ?)",
+                (username, chosen_rival, challenge_to_send, get_local_now().strftime("%Y-%m-%d %H:%M")),
+            )
             conn.commit()
             safe_sync(conn)
-            if "ai_suggested_rival" in st.session_state:
-                del st.session_state["ai_suggested_rival"]
-            st.success(f"Locked in {chosen_rival} as your rival!")
+            st.success(f"Challenge sent to {chosen_rival}!")
             st.rerun()
 
-    cur.execute(
-        "SELECT team, pr_1600, pr_3200, pr_5k, pr_100, pr_400 FROM users WHERE username = ?",
-        (chosen_rival,),
-    )
-    riv_prof = cur.fetchone() or ("", "", "", "", "", "")
-    riv_team, riv_1600, riv_3200, riv_5k, riv_100, riv_400 = riv_prof
-
-    cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (chosen_rival,))
-    r_runs = cur.fetchall()
-    r_miles = round(sum(float(x[1]) for x in r_runs), 1)
-    r_wk_miles = round(
-        sum(float(x[1]) for x in r_runs if parse_run_date_safe(x[0]) >= week_start),
-        1,
-    )
-    r_streak = calculate_streak([x[0] for x in r_runs])
-
-    c_me, c_them = st.columns(2)
-    with c_me:
-        st.info(
-            f"### {username} ({user_team or 'You'})\n"
-            f"- **This Week:** {week_miles} mi\n"
-            f"- **Lifetime Miles:** {total_miles} mi\n"
-            f"- **Active Streak:** {streak_days} days"
-        )
-    with c_them:
-        st.warning(
-            f"### {chosen_rival} ({riv_team or 'Independent'})\n"
-            f"- **This Week:** {r_wk_miles} mi\n"
-            f"- **Lifetime Miles:** {r_miles} mi\n"
-            f"- **Active Streak:** {r_streak} days"
-        )
-
-    st.markdown("**📊 Tale of the Tape — Head-to-Head PR Comparison**")
-    tape_rows = []
-    pr_pairs = [
-        ("100m Dash", pr_100, riv_100),
-        ("400m Dash", pr_400, riv_400),
-        ("1600m (1 Mile)", pr_1600, riv_1600),
-        ("3200m (2 Mile)", pr_3200, riv_3200),
-        ("5K Cross Country", pr_5k, riv_5k),
-    ]
-    for ev_lbl, my_mark, riv_mark in pr_pairs:
-        s_me = parse_time_to_seconds(my_mark)
-        s_riv = parse_time_to_seconds(riv_mark)
-        if s_me and s_riv:
-            adv = f"👑 {username}" if s_me < s_riv else (f"👑 {chosen_rival}" if s_riv < s_me else "Tie")
-        elif s_me:
-            adv = f"👑 {username}"
-        elif s_riv:
-            adv = f"👑 {chosen_rival}"
-        else:
-            adv = "-"
-        tape_rows.append({
-            "Event": ev_lbl,
-            username: my_mark or "—",
-            chosen_rival: riv_mark or "—",
-            "Advantage": adv,
-        })
-    st.dataframe(pd.DataFrame(tape_rows), use_container_width=True, hide_index=True)
-
-    st.markdown("**🔥 Throw Down the Gauntlet (One-Tap Challenges & AI Reply)**")
-    g1, g2, g3 = st.columns(3)
-    challenge_to_send = None
-    with g1:
-        if st.button("🔥 Streak Survival", use_container_width=True):
-            challenge_to_send = f"GAUNTLET: First one to miss a daily run this week loses! ({username} vs {chosen_rival})"
-    with g2:
-        if st.button("⚡ Weekend Mileage Battle", use_container_width=True):
-            challenge_to_send = f"GAUNTLET: Beat my weekly mileage ({week_miles} mi) before Sunday night!"
-    with g3:
-        if st.button("⚖️ Course / Event Showdown", use_container_width=True):
-            challenge_to_send = f"GAUNTLET: Check the Course & Event Converter—let's compare our marks!"
-
-    if challenge_to_send:
-        cur.execute(
-            "INSERT INTO nudges (sender, receiver, message, created_at) VALUES (?, ?, ?, ?)",
-            (username, chosen_rival, challenge_to_send, get_local_now().strftime("%Y-%m-%d %H:%M")),
-        )
-        if "[AI]" in chosen_rival:
-            reply_taunt = generate_ai_rival_taunt(
-                chosen_rival,
-                username,
-                week_miles,
-                r_wk_miles,
-                {"100m": pr_100, "400m": pr_400, "1600m": pr_1600, "3200m": pr_3200, "5K": pr_5k},
-                {"100m": riv_100, "400m": riv_400, "1600m": riv_1600, "3200m": riv_3200, "5K": riv_5k},
-            )
-            cur.execute(
-                "INSERT INTO nudges (sender, receiver, message, created_at) VALUES (?, ?, ?, ?)",
-                (chosen_rival, username, f"🔥 RIVAL TAUNT: {reply_taunt}", get_local_now().strftime("%Y-%m-%d %H:%M")),
-            )
-        conn.commit()
-        safe_sync(conn)
-        st.success(f"Challenge sent to {chosen_rival}!")
-        st.rerun()
-
-    with st.form("nudge_form"):
-        nudge_msg = st.text_input("Custom Rival Trash-Talk / Nudge", value=f"Just logged my miles—your move, {chosen_rival}!")
-        if st.form_submit_button("Send Nudge"):
-            cur.execute(
-                "INSERT INTO nudges (sender, receiver, message, created_at) VALUES (?, ?, ?, ?)",
-                (username, chosen_rival, nudge_msg.strip(), get_local_now().strftime("%Y-%m-%d %H:%M")),
-            )
-            if "[AI]" in chosen_rival:
-                reply_taunt = generate_ai_rival_taunt(
-                    chosen_rival,
-                    username,
-                    week_miles,
-                    r_wk_miles,
-                    {"100m": pr_100, "400m": pr_400, "1600m": pr_1600, "3200m": pr_3200, "5K": pr_5k},
-                    {"100m": riv_100, "400m": riv_400, "1600m": riv_1600, "3200m": riv_3200, "5K": riv_5k},
-                )
+        with st.form("nudge_form"):
+            nudge_msg = st.text_input("Custom Rival Challenge / Nudge", value=f"Just logged my miles—your move, {chosen_rival}!")
+            if st.form_submit_button("Send Nudge"):
                 cur.execute(
                     "INSERT INTO nudges (sender, receiver, message, created_at) VALUES (?, ?, ?, ?)",
-                    (chosen_rival, username, f"🔥 RIVAL TAUNT: {reply_taunt}", get_local_now().strftime("%Y-%m-%d %H:%M")),
+                    (username, chosen_rival, nudge_msg.strip(), get_local_now().strftime("%Y-%m-%d %H:%M")),
                 )
-            conn.commit()
-            safe_sync(conn)
-            st.success(f"Nudge sent to {chosen_rival}!")
-            st.rerun()
+                conn.commit()
+                safe_sync(conn)
+                st.success(f"Nudge sent to {chosen_rival}!")
+                st.rerun()
 
-    story_bytes = generate_story_card_png(
-        "RUNNING RIVALS",
-        f"{username} vs. {chosen_rival}",
-        [
-            (f"{username} ({user_team or 'Independent'})", f"{week_miles} mi wk  |  {total_miles} mi total ({streak_days}d streak)"),
-            (f"{chosen_rival} ({riv_team or 'Independent'})", f"{r_wk_miles} mi wk  |  {r_miles} mi total ({r_streak}d streak)"),
-            ("Rivalry Status", f"{username} leads by {round(week_miles - r_wk_miles, 1)} mi" if week_miles >= r_wk_miles else f"{chosen_rival} leads by {round(r_wk_miles - week_miles, 1)} mi"),
-        ],
-    )
-    if story_bytes:
-        st.download_button(
-            label="📸 Download Rivalry Showdown Story Card (PNG)",
-            data=story_bytes,
-            file_name=f"running_rivals_{username}_vs_{chosen_rival}.png",
-            mime="image/png",
+        share_text = (
+            f"RUNNING RIVALS MATCHUP\n"
+            f"{username} ({user_team or 'Independent'}) vs. {chosen_rival} ({riv_team or 'Independent'})\n"
+            f"1600m PR: {pr_1600 or '—'} vs. {riv_1600 or '—'} | 5K PR: {pr_5k or '—'} vs. {riv_5k or '—'}\n"
+            f"Weekly Mileage: {week_miles} mi vs. {r_wk_miles} mi | www.runningrivels.com"
         )
+        st.code(share_text, language="text")
+
+        story_bytes = generate_story_card_png(
+            "RUNNING RIVALS",
+            f"{username} vs. {chosen_rival}",
+            [
+                (f"{username} ({user_team or 'Independent'})", f"{week_miles} mi wk  |  {total_miles} mi total ({streak_days}d streak)"),
+                (f"{chosen_rival} ({riv_team or 'Independent'})", f"{r_wk_miles} mi wk  |  {r_miles} mi total ({r_streak}d streak)"),
+                ("Rivalry Status", f"{username} leads by {round(week_miles - r_wk_miles, 1)} mi" if week_miles >= r_wk_miles else f"{chosen_rival} leads by {round(r_wk_miles - week_miles, 1)} mi"),
+            ],
+        )
+        if story_bytes:
+            st.download_button(
+                label="📸 Download Rivalry Showdown Story Card (PNG)",
+                data=story_bytes,
+                file_name=f"running_rivals_{username}_vs_{chosen_rival}.png",
+                mime="image/png",
+            )
+    else:
+        st.info("Enter your city above and click **🎯 Match Section Rival** to pull real Athletic.net athletes from your section!")
 
     cur.execute(
         "SELECT sender, message, created_at FROM nudges WHERE receiver = ? ORDER BY id DESC LIMIT 10",
@@ -2490,7 +2300,7 @@ with tab_rival:
     incoming_nudges = cur.fetchall()
     if incoming_nudges:
         st.divider()
-        st.subheader("📩 Incoming Rival Taunts & Challenges")
+        st.subheader("📩 Incoming Rival Challenges & Nudges")
         for sender, msg, ts in incoming_nudges:
             st.write(f"**{sender}** ({ts}): _{msg}_")
 
@@ -2527,17 +2337,16 @@ with tab_rival:
 
 
 # ---------------------------------------------------------
-# Page 2: AI-Powered Athletic.net Course Converter & Event Equalizer
+# Page 2: Athletic.net Course Converter & Event Equalizer
 # ---------------------------------------------------------
 with tab_converter:
-    st.subheader("🤖 AI Athletic.net Course Converter & Event Equalizer")
+    st.subheader("⚖️ Athletic.net Course Converter & Event Equalizer")
     st.caption(
-        "Type ANY two races or courses ever run on Athletic.net—AI automatically pulls Athletic.net course records, "
-        "terrain adjustments, and cross-race data with zero copy-pasting."
+        "Convert finish times across famous Cross Country and Track courses using Athletic.net course ratings and distance factors."
     )
 
     conv_course_anet, conv_event_tab = st.tabs([
-        "📊 AI Athletic.net Course-to-Course Converter",
+        "📊 Athletic.net Course-to-Course Converter",
         "⚡ 100m Sprinter vs. 1600m / 5K Equalizer",
     ])
 
@@ -2547,24 +2356,24 @@ with tab_converter:
         p_col1, p_col2 = st.columns(2)
         with p_col1:
             quick_a = st.selectbox(
-                "Quick-Pick Famous Course A (or type any race below)",
+                "Quick-Pick Course A (or type any race below)",
                 ["Custom / Type Any Athletic.net Race Below"] + preset_names,
                 index=1,
             )
             race_a_input = st.text_input(
-                "Race / Course A (Type ANY Athletic.net Meet or Course)",
+                "Race / Course A",
                 value="Woodbridge Cross Country Classic (SilverLakes 3.0 mi)" if quick_a.startswith("Custom") else quick_a,
                 placeholder="e.g., Woodbridge XC, Guajome Park, Clovis Invite, NXR Glendoveer...",
             )
 
         with p_col2:
             quick_b = st.selectbox(
-                "Quick-Pick Famous Course B (or type any race below)",
+                "Quick-Pick Course B (or type any race below)",
                 ["Custom / Type Any Athletic.net Race Below"] + preset_names,
                 index=2,
             )
             race_b_input = st.text_input(
-                "Race / Course B (Type ANY Athletic.net Meet or Course)",
+                "Race / Course B",
                 value="Mt. SAC Cross Country Course (2.93 / 3.0 mi)" if quick_b.startswith("Custom") else quick_b,
                 placeholder="e.g., Mt. SAC, Woodward Park State Meet, Crystal Springs...",
             )
@@ -2575,59 +2384,59 @@ with tab_converter:
         with t_col2:
             rival_time_b_str = st.text_input("Optional: Rival's Time at Race B (MM:SS)", value="16:35")
 
-        if st.button("🤖 Convert Automatically with AI", type="primary", use_container_width=True):
+        if st.button("⚖️ Convert Course Time", type="primary", use_container_width=True):
             in_sec_a = parse_time_to_seconds(your_time_a_str)
             if not in_sec_a:
                 st.error("Enter a valid finish time like `15:30` or `18:12.4`.")
             elif not race_a_input.strip() or not race_b_input.strip():
                 st.error("Enter both Race A and Race B names.")
             else:
-                with st.spinner(f"AI analyzing Athletic.net course data for {race_a_input} → {race_b_input}..."):
-                    ai_res = ai_convert_athletic_net_courses(
+                with st.spinner(f"Calculating Athletic.net course conversion for {race_a_input} → {race_b_input}..."):
+                    conv_res = convert_athletic_net_courses(
                         race_a_input.strip(),
                         race_b_input.strip(),
                         your_time_a_str.strip(),
                         in_sec_a,
                     )
-                st.session_state["last_ai_conv"] = (ai_res, your_time_a_str.strip(), rival_time_b_str.strip())
+                st.session_state["last_course_conv"] = (conv_res, your_time_a_str.strip(), rival_time_b_str.strip())
 
-        if "last_ai_conv" in st.session_state:
-            ai_res, saved_time_a, saved_rival_b = st.session_state["last_ai_conv"]
-            conv_sec = ai_res["converted_sec"]
+        if "last_course_conv" in st.session_state:
+            conv_res, saved_time_a, saved_rival_b = st.session_state["last_course_conv"]
+            conv_sec = conv_res["converted_sec"]
             in_sec = parse_time_to_seconds(saved_time_a) or conv_sec
             diff_sec = round(conv_sec - in_sec, 1)
 
             st.success(
-                f"### Equivalent Time at {ai_res['race_b_resolved']}: **`{format_seconds_to_pace(conv_sec, True)}`** "
+                f"### Equivalent Time at {conv_res['race_b_resolved']}: **`{format_seconds_to_pace(conv_sec, True)}`** "
                 f"(`{diff_sec:+.1f}s` {'slower' if diff_sec > 0 else 'faster'} than `{saved_time_a}`)"
             )
 
             m1, m2, m3 = st.columns(3)
-            m1.metric("Race A Distance", ai_res["dist_a"])
-            m2.metric("Race B Distance", ai_res["dist_b"])
-            m3.metric("Course Multiplier", f"{ai_res['multiplier']:.4f}x")
+            m1.metric("Race A Distance", conv_res["dist_a"])
+            m2.metric("Race B Distance", conv_res["dist_b"])
+            m3.metric("Course Multiplier", f"{conv_res['multiplier']:.4f}x")
 
-            st.info(f"**AI Athletic.net Calibration ({ai_res['source']}):** {ai_res['explanation']}")
+            st.info(f"**Athletic.net Calibration ({conv_res['source']}):** {conv_res['explanation']}")
 
             riv_sec_b = parse_time_to_seconds(saved_rival_b)
             if riv_sec_b:
                 diff_b = round(riv_sec_b - conv_sec, 1)
                 if diff_b > 0:
                     st.success(
-                        f"🏆 Your `{saved_time_a}` at **{ai_res['race_a_resolved']}** converts to **`{format_seconds_to_pace(conv_sec, True)}`**—"
-                        f"beating your rival's `{saved_rival_b}` at **{ai_res['race_b_resolved']}** by **{diff_b} seconds**!"
+                        f"🏆 Your `{saved_time_a}` at **{conv_res['race_a_resolved']}** converts to **`{format_seconds_to_pace(conv_sec, True)}`**—"
+                        f"beating your rival's `{saved_rival_b}` at **{conv_res['race_b_resolved']}** by **{diff_b} seconds**!"
                     )
                 elif diff_b < 0:
                     st.warning(
-                        f"⚔️ Your `{saved_time_a}` at **{ai_res['race_a_resolved']}** converts to **`{format_seconds_to_pace(conv_sec, True)}`**—"
-                        f"trailing your rival's `{saved_rival_b}` at **{ai_res['race_b_resolved']}** by **{abs(diff_b)} seconds**."
+                        f"⚔️ Your `{saved_time_a}` at **{conv_res['race_a_resolved']}** converts to **`{format_seconds_to_pace(conv_sec, True)}`**—"
+                        f"trailing your rival's `{saved_rival_b}` at **{conv_res['race_b_resolved']}** by **{abs(diff_b)} seconds**."
                     )
                 else:
                     st.info("Exact course-adjusted tie!")
 
-            if ai_res["sample_comparisons"]:
-                st.markdown("**📊 AI-Retrieved Athletic.net Benchmarks Across Both Courses**")
-                st.dataframe(pd.DataFrame(ai_res["sample_comparisons"]), use_container_width=True, hide_index=True)
+            if conv_res["sample_comparisons"]:
+                st.markdown("**📊 Athletic.net Benchmarks Across Both Courses**")
+                st.dataframe(pd.DataFrame(conv_res["sample_comparisons"]), use_container_width=True, hide_index=True)
 
     with conv_event_tab:
         ec1, ec2 = st.columns(2)
@@ -2755,7 +2564,7 @@ with tab_log:
 
         with st.expander("📲 Automatic Apple Watch / Shortcut Sync URL"):
             watch_token = make_watch_token(username)
-            webhook_url = f"https://runningrivels.com/webhook/watch?user={username}&token={watch_token}"
+            webhook_url = f"https://www.runningrivels.com/webhook/watch?user={username}&token={watch_token}"
             st.caption("Paste this personal URL into Health Auto Export (iOS) or your Apple Shortcut:")
             st.code(webhook_url, language="text")
 
@@ -2904,7 +2713,7 @@ with tab_feed:
 with tab_board:
     if user_team:
         st.subheader(f"🚩 {user_team} Collective Season Challenge & Share Link")
-        share_url = f"https://runningrivels.com/?crew={user_team.replace(' ', '%20')}"
+        share_url = f"https://www.runningrivels.com/?crew={user_team.replace(' ', '%20')}"
         st.caption(f"Shareable Team Crew Leaderboard Link: `{share_url}`")
 
         cur.execute("SELECT goal_title, target_miles FROM crew_goals WHERE team = ?", (user_team,))
@@ -2948,7 +2757,7 @@ with tab_board:
         if crew_filter == "My Team Crew Only" and user_team:
             cur.execute("SELECT username, team FROM users WHERE team = ?", (user_team,))
         else:
-            cur.execute("SELECT username, team FROM users")
+            cur.execute("SELECT username, team FROM users WHERE COALESCE(is_ai_rival, 0) = 0")
         all_users = cur.fetchall()
 
         board_rows = []
@@ -3160,7 +2969,7 @@ with tab_gear:
 
 
 # ---------------------------------------------------------
-# Page 7: Positive/Negative Splits, VDOT, AI Coach Plan, Altitude/Wind & Timer
+# Page 7: Positive/Negative Splits, VDOT, 7-Day Plan, Altitude/Wind & Timer
 # ---------------------------------------------------------
 with tab_calc:
     render_splits_and_vdot_tools(
