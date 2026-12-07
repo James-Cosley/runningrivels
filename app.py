@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import math
 import os
 import re
@@ -116,6 +117,15 @@ def init_db():
             target_miles REAL NOT NULL
         )
     """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS course_profiles (
+            course_name TEXT PRIMARY KEY,
+            distance_mi REAL NOT NULL,
+            rating_factor REAL NOT NULL,
+            sample_count INTEGER DEFAULT 0,
+            raw_sample TEXT DEFAULT ''
+        )
+    """)
 
     for alter_sql in [
         "ALTER TABLE users ADD COLUMN weekly_goal REAL DEFAULT 25.0",
@@ -201,34 +211,56 @@ def format_seconds_to_pace(sec: float, include_hundredths: bool = False) -> str:
 
 
 # ---------------------------------------------------------
-# 50-Runner Athletic.net Course Parser & Converter Engine
+# Universal Athletic.net Course & Meet Converter Engine
 # ---------------------------------------------------------
+# Built-in baseline factors normalized relative to a flat Track 5000m (1.0000)
+BUILTIN_COURSES = {
+    "Woodbridge Cross Country Classic (SilverLakes 3.0 mi)": {"dist_mi": 3.00, "factor": 0.9220},
+    "Mt. SAC Cross Country Course (2.93 / 3.0 mi)": {"dist_mi": 2.93, "factor": 0.9850},
+    "Woodward Park State Meet Course (Fresno 5000m)": {"dist_mi": 3.10686, "factor": 1.0120},
+    "Crystal Springs Cross Country Course (2.95 mi)": {"dist_mi": 2.95, "factor": 0.9920},
+    "Stanford Golf Course Invitational (5000m)": {"dist_mi": 3.10686, "factor": 1.0060},
+    "Balboa Park / Foot Locker Nationals (5000m)": {"dist_mi": 3.10686, "factor": 1.0240},
+    "Van Cortlandt Park Championship Course (5000m)": {"dist_mi": 3.10686, "factor": 1.0310},
+    "Van Cortlandt Park Varsity (2.5 mi)": {"dist_mi": 2.50, "factor": 0.8180},
+    "Glendoveer NXR Northwest Course (5000m)": {"dist_mi": 3.10686, "factor": 1.0180},
+    "Flat Track 5000m (Benchmark 1.000)": {"dist_mi": 3.10686, "factor": 1.0000},
+    "Flat Track 3200m (2 Mile)": {"dist_mi": 1.98839, "factor": 0.6190},
+    "Flat Track 1600m (1 Mile)": {"dist_mi": 0.99419, "factor": 0.2920},
+}
+
+
 def parse_athletic_net_results_block(raw_text: str, max_runners: int = 50):
     """
-    Parses up to 50 runner records from pasted Athletic.net Course Records / Meet Results
-    or raw HTML/text. Extracts (runner_name, seconds) pairs as well as all finish times.
+    Universal parser for ANY Athletic.net Course Records, Meet Results, or Team Season Best table.
+    Handles multi-line copied browser blocks (rank, grade, age, initials, athlete name, school, time, PB/SB)
+    as well as single-line formats, extracting up to 50 (normalized_name, display_name, seconds) records.
     """
     if not raw_text or not raw_text.strip():
         return [], []
 
-    # Strip HTML tags if user pasted HTML or fetched page source
-    cleaned = re.sub(r"<[^>]+>", " ", raw_text)
+    cleaned = re.sub(r"<[^>]+>", "\n", raw_text)
     lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
 
     named_runners = []
     all_times_sec = []
-
     time_pattern = re.compile(r"\b(\d{1,2}:\d{2}(?:\.\d{1,2})?)\b")
 
-    for ln in lines:
+    noise_tokens = {
+        "pb", "sb", "pr", "sr", "jr", "so", "fr", "m", "f", "yr", "gr", "age",
+        "mens", "womens", "boys", "girls", "varsity", "jv", "frosh", "soph",
+    }
+
+    for idx, ln in enumerate(lines):
         matches = time_pattern.findall(ln)
         if not matches:
             continue
-        # Pick the first valid race time on the line (between 1:30 and 59:59)
+
         chosen_sec = None
         chosen_str = None
         for m in matches:
             sec = parse_time_to_seconds(m)
+            # Accept any race time from 1:30 (800m) to 59:59 (10K+ XC)
             if sec and 90.0 <= sec <= 3600.0:
                 chosen_sec = sec
                 chosen_str = m
@@ -238,17 +270,40 @@ def parse_athletic_net_results_block(raw_text: str, max_runners: int = 50):
 
         all_times_sec.append(chosen_sec)
 
-        # Try to extract athlete name before the timestamp on the same line
-        before_time = ln.split(chosen_str)[0]
-        # Remove rank numbers, grades (9, 10, 11, 12), and extra punctuation
-        tokens = [
-            tok for tok in re.split(r"[\t|,]+|\s{2,}", before_time)
-            if tok.strip() and not tok.strip().isdigit() and tok.strip().upper() not in {"M", "F", "FR", "SO", "JR", "SR"}
-        ]
-        if tokens:
-            candidate_name = re.sub(r"^\d+[\.\)]\s*", "", tokens[0]).strip()
-            if len(candidate_name) >= 3 and any(c.isalpha() for c in candidate_name):
-                named_runners.append((candidate_name.lower(), candidate_name, chosen_sec))
+        # Look for athlete name on the same line before the time, OR in the preceding 1-3 lines
+        # (when copied from Athletic.net's responsive web table)
+        candidate_pool = []
+        before_time = ln.split(chosen_str)[0].strip()
+        if before_time:
+            candidate_pool.append(before_time)
+        for back in range(1, 4):
+            if idx - back >= 0:
+                prev_ln = lines[idx - back]
+                if not time_pattern.search(prev_ln):
+                    candidate_pool.append(prev_ln)
+
+        found_name = ""
+        for cand in candidate_pool:
+            # Split by tabs, pipes, bullets, or double spaces
+            parts = re.split(r"[\t|•·]+|\s{2,}", cand)
+            for p in parts:
+                p_clean = re.sub(r"^\d+[\.\)]\s*", "", p).strip()
+                words = p_clean.split()
+                # Filter out pure numbers, 2-letter initials (like AA), or noise words
+                alpha_words = [
+                    w for w in words
+                    if any(c.isalpha() for c in w)
+                    and w.lower().strip(".") not in noise_tokens
+                    and not (len(w) == 2 and w.isupper())
+                ]
+                if len(alpha_words) >= 2:
+                    found_name = " ".join(alpha_words[:3])
+                    break
+            if found_name:
+                break
+
+        if found_name:
+            named_runners.append((found_name.lower(), found_name, chosen_sec))
 
         if len(all_times_sec) >= max_runners:
             break
@@ -257,7 +312,6 @@ def parse_athletic_net_results_block(raw_text: str, max_runners: int = 50):
 
 
 def fetch_athletic_net_url_text(url: str) -> str:
-    """Attempts to fetch public HTML from an Athletic.net URL if not blocked by Cloudflare."""
     req = urllib.request.Request(
         url.strip(),
         headers={
@@ -272,18 +326,14 @@ def fetch_athletic_net_url_text(url: str) -> str:
 def compute_50_runner_course_conversion(
     named_a,
     times_a,
-    dist_a_mi: float,
     named_b,
     times_b,
-    dist_b_mi: float,
     input_time_a_sec: float,
 ):
     """
-    Computes course-to-course conversion using up to 50 Athletic.net runner times per course:
-    1. If overlapping runners appear in both Course A and Course B lists, computes the median
-       paired time ratio (Course B / Course A) and median second differential.
-    2. Otherwise, compares the Top-50 distribution (median & 25th/75th percentiles) scaled by
-       distance (Riegel 1.06) to isolate exact course terrain/hill difficulty.
+    Converts any time from Race/Course A to Race/Course B using up to 50 Athletic.net runner times:
+    1. Matches runners who raced BOTH Course A and Course B (paired runner-by-runner median ratio).
+    2. If fewer than 2 shared runners appear, uses Top-50 rank-paired median ratio across both races.
     """
     map_a = {norm: (orig, sec) for norm, orig, sec in named_a}
     map_b = {norm: (orig, sec) for norm, orig, sec in named_b}
@@ -292,25 +342,25 @@ def compute_50_runner_course_conversion(
     paired_rows = []
     if len(shared_keys) >= 2:
         ratios = []
-        diffs = []
         for k in shared_keys:
             orig_name, sec_a = map_a[k]
             _, sec_b = map_b[k]
             ratios.append(sec_b / sec_a)
-            diffs.append(sec_b - sec_a)
             paired_rows.append({
-                "Matched Athlete": orig_name,
-                "Course A": format_seconds_to_pace(sec_a, True),
-                "Course B": format_seconds_to_pace(sec_b, True),
+                "Matched Athletic.net Runner": orig_name,
+                "Race A Time": format_seconds_to_pace(sec_a, True),
+                "Race B Time": format_seconds_to_pace(sec_b, True),
                 "Diff (B - A)": f"{sec_b - sec_a:+.1f}s",
             })
         ratios.sort()
         median_ratio = ratios[len(ratios) // 2]
         converted_sec = input_time_a_sec * median_ratio
-        method_label = f"Matched {len(shared_keys)} shared Athletic.net athletes across both courses (Ratio: {median_ratio:.4f}x)"
-        return converted_sec, method_label, pd.DataFrame(paired_rows)
+        method_label = (
+            f"Matched {len(shared_keys)} shared Athletic.net athletes who ran both courses "
+            f"(Conversion Multiplier: {median_ratio:.4f}x)"
+        )
+        return converted_sec, median_ratio, method_label, pd.DataFrame(paired_rows)
 
-    # Distribution-based Top-50 comparison
     s_a = sorted(times_a)
     s_b = sorted(times_b)
     n = min(len(s_a), len(s_b), 50)
@@ -320,18 +370,16 @@ def compute_50_runner_course_conversion(
     med_a = s_a[n // 2]
     med_b = s_b[n // 2]
 
-    # Compare runner-by-runner rank pairs (Rank #1 vs #1 ... Rank #N vs #N)
     rank_ratios = [s_b[i] / s_a[i] for i in range(n)]
     rank_ratios.sort()
     median_rank_ratio = rank_ratios[len(rank_ratios) // 2]
 
-    # If user also supplied distances and wants distance-normalized insight:
     converted_sec = input_time_a_sec * median_rank_ratio
     method_label = (
-        f"Compared Top {n} Athletic.net finishers per course "
-        f"(Median A: {format_seconds_to_pace(med_a)} vs. Median B: {format_seconds_to_pace(med_b)} | Factor: {median_rank_ratio:.4f}x)"
+        f"Compared Top {n} Athletic.net finishers per race "
+        f"(Median A: {format_seconds_to_pace(med_a)} vs. Median B: {format_seconds_to_pace(med_b)} | Multiplier: {median_rank_ratio:.4f}x)"
     )
-    return converted_sec, method_label, pd.DataFrame()
+    return converted_sec, median_rank_ratio, method_label, pd.DataFrame()
 
 
 # ---------------------------------------------------------
@@ -396,11 +444,6 @@ def build_split_strategy_table(
     strategy: str,
     shift_pct: float,
 ):
-    """
-    Builds lap/mile splits for Even, Negative (start slower, finish faster),
-    or Positive (bank time early, hold on late) pacing across any race distance.
-    """
-    # Use 400m laps for track races <= 5000m, and 1-mile (1609.344m) splits for longer races
     if total_meters <= 5000.0:
         unit_meters = 400.0
         unit_label = "Lap"
@@ -411,7 +454,10 @@ def build_split_strategy_table(
     num_full = int(total_meters // unit_meters)
     rem_meters = total_meters - (num_full * unit_meters)
 
-    segments = [(f"{unit_label} {i + 1} ({int(round((i + 1) * unit_meters))}m)" if unit_label == "Lap" else f"Mile {i + 1}", unit_meters) for i in range(num_full)]
+    segments = [
+        (f"{unit_label} {i + 1} ({int(round((i + 1) * unit_meters))}m)" if unit_label == "Lap" else f"Mile {i + 1}", unit_meters)
+        for i in range(num_full)
+    ]
     if rem_meters > 10.0:
         if unit_label == "Lap":
             segments.append((f"Final {int(round(rem_meters))}m", rem_meters))
@@ -422,13 +468,10 @@ def build_split_strategy_table(
     if n_seg == 0:
         return pd.DataFrame(), 0.0
 
-    # Linear weight progression across segments so total time equals total_seconds
-    # Negative split: early weights > 1.0 (slower), late weights < 1.0 (faster)
-    # Positive split: early weights < 1.0 (faster), late weights > 1.0 (slower)
     delta = shift_pct / 100.0
     raw_weights = []
     for i in range(n_seg):
-        progress = -1.0 + (2.0 * i / max(n_seg - 1, 1))  # -1 at start to +1 at finish
+        progress = -1.0 + (2.0 * i / max(n_seg - 1, 1))
         if "Negative" in strategy:
             w = 1.0 - (delta / 2.0) * progress
         elif "Positive" in strategy:
@@ -763,12 +806,12 @@ def render_help_center(webhook_url: str = ""):
             )
 
         with h_anet:
-            st.markdown("**How the 50-Runner Athletic.net Course Converter Works**")
+            st.markdown("**Convert Any Two Races or Courses on Athletic.net**")
             st.markdown(
-                "1. Open Course A and Course B on **Athletic.net** (Course Records or Meet Results).\n"
-                "2. Highlight & copy the **Top 50 runners** from Course A and paste into Box A; repeat for Course B.\n"
-                "3. The engine automatically matches runners who ran **both courses** (or compares the Top-50 rank distribution) "
-                "and converts **any race time** from Course A into its exact equivalent on Course B."
+                "1. Use **Preset Courses** (Woodbridge, Mt. SAC, Woodward Park, Crystal Springs, Stanford, Balboa Park, Van Cortlandt) "
+                "OR select **Custom Athletic.net Race (Paste 50 Times)**.\n"
+                "2. On **Athletic.net**, open any meet or course record page, highlight the **Top 50 runners**, copy (`Ctrl+C`), and paste directly into the box.\n"
+                "3. Save your calibrated course to the shared database so anyone on Running Rivals can convert times to or from that course anytime."
             )
 
         with h_rival:
@@ -797,7 +840,7 @@ def render_splits_and_vdot_tools(default_5k_pr: str = "18:30"):
             distance_choice = st.selectbox(
                 "Race Distance (Every Track & Road Event)",
                 list(ALL_RACE_DISTANCES.keys()),
-                index=3,  # 1600m default
+                index=3,
             )
         with c2:
             goal_time_str = st.text_input("Goal Finish Time (MM:SS or HH:MM:SS)", value="5:00")
@@ -1056,7 +1099,7 @@ st.markdown(
 hdr_left, hdr_right = st.columns([4, 1.3])
 with hdr_left:
     st.title("🏃 RUNNING RIVALS")
-    st.caption("Cross-Team Rivalries • 50-Runner Athletic.net Course Converter • Negative/Positive Splits • VDOT")
+    st.caption("Cross-Team Rivalries • Universal Athletic.net Course Converter • Negative/Positive Splits • VDOT")
 with hdr_right:
     st.write("")
     active_webhook = ""
@@ -1311,7 +1354,7 @@ st.progress(prog_pct, text=f"Weekly Mileage Goal Progress: {int(prog_pct * 100)}
 # render_adsense_slot("YOUR_AD_SLOT_ID")
 
 tab_rival, tab_log, tab_feed, tab_board, tab_gear, tab_calc = st.tabs([
-    "⚔️ Rivalry Arena & Course Converter",
+    "⚔️ Rivalry Arena & Athletic.net Converter",
     "⌚ Log / Import Run",
     "👊 Crew Activity & Kudos",
     "🏆 Leaderboard & Crew Challenge",
@@ -1320,7 +1363,7 @@ tab_rival, tab_log, tab_feed, tab_board, tab_gear, tab_calc = st.tabs([
 ])
 
 # ---------------------------------------------------------
-# Tab 1: Cross-Team Rivalry Arena, 50-Runner Course Converter & Event Equalizer
+# Tab 1: Cross-Team Rivalry Arena & Universal Athletic.net Course Converter
 # ---------------------------------------------------------
 with tab_rival:
     st.subheader("⚔️ Cross-Team Head-to-Head Rival Arena")
@@ -1486,31 +1529,68 @@ with tab_rival:
 
     st.divider()
     # ---------------------------------------------------------
-    # 50-Runner Athletic.net Course Converter + Cross-Event Equalizer
+    # Universal Athletic.net Course Converter + Cross-Event Equalizer
     # ---------------------------------------------------------
-    st.subheader("⚖️ 50-Runner Athletic.net Course Converter & Event Equalizer")
+    st.subheader("⚖️ Universal Athletic.net Course Converter & Event Equalizer")
 
     conv_course_anet, conv_event_tab, hof_tab = st.tabs([
-        "📊 50-Runner Athletic.net Course Converter",
+        "📊 Athletic.net Course-to-Course Converter (Woodbridge ↔ Mt. SAC & Every Race)",
         "⚡ 100m Sprinter vs. 1600m / 5K Equalizer",
         "🏛️ Live Rivalry Hall of Fame",
     ])
 
     with conv_course_anet:
         st.markdown(
-            "Compare **any two courses** (for every race distance—1.5 mi, 2 mi, 3 mi, 5K, 6K, 8K, 10K) by analyzing **50 Athletic.net times** from each course. "
-            "Paste the Top 50 results copied from Athletic.net's Course History/Meet Results pages (or paste Athletic.net URLs)."
+            "Convert times between **any two races or courses ever run on Athletic.net** (e.g., **Woodbridge 3-Mile** ↔ **Mt. SAC**, "
+            "**Woodward Park**, **Crystal Springs**, or **any meet/course on Athletic.net** by pasting 50 runner times)."
         )
 
-        # Optional URL auto-fetch helper
-        with st.expander("🔗 Optional: Auto-Load from Athletic.net Course / Meet URLs"):
+        # Load saved custom courses from Turso + built-in courses
+        cur.execute("SELECT course_name, distance_mi, rating_factor, sample_count FROM course_profiles ORDER BY course_name ASC")
+        saved_db_courses = cur.fetchall()
+
+        all_courses_dict = {}
+        for c_nm, info in BUILTIN_COURSES.items():
+            all_courses_dict[c_nm] = {"dist_mi": info["dist_mi"], "factor": info["factor"], "source": "Built-in Calibration"}
+        for c_nm, d_mi, r_fac, s_cnt in saved_db_courses:
+            all_courses_dict[f"{c_nm} (Saved Athletic.net • {s_cnt} runners)"] = {
+                "dist_mi": float(d_mi),
+                "factor": float(r_fac),
+                "source": "Saved Athletic.net 50-Runner Data",
+            }
+
+        CUSTOM_OPTION = "➕ Custom Athletic.net Race / Course (Paste 50 Runner Times)"
+        course_options = [CUSTOM_OPTION] + list(all_courses_dict.keys())
+
+        mode_col1, mode_col2 = st.columns(2)
+        with mode_col1:
+            sel_course_a = st.selectbox(
+                "Select Course / Race A (Your Race)",
+                course_options,
+                index=1,  # Woodbridge default
+                key="sel_ca",
+            )
+        with mode_col2:
+            sel_course_b = st.selectbox(
+                "Select Course / Race B (Target Race)",
+                course_options,
+                index=2,  # Mt. SAC default
+                key="sel_cb",
+            )
+
+        # Show 50-runner Athletic.net paste boxes whenever either course is Custom OR user wants to calibrate from 50 Athletic.net results
+        use_custom_50 = (sel_course_a == CUSTOM_OPTION) or (sel_course_b == CUSTOM_OPTION)
+        with st.expander("📋 Paste / Load 50 Athletic.net Times for Any Race Ever Run (Click to Calibrate Any Two Races)", expanded=use_custom_50):
+            st.caption(
+                "Open any meet or course record list on Athletic.net, highlight up to 50 finishers (Ctrl+C), and paste below—or paste an Athletic.net URL."
+            )
             u_col1, u_col2 = st.columns(2)
             with u_col1:
-                anet_url_a = st.text_input("Athletic.net Course A URL", placeholder="https://www.athletic.net/CrossCountry/...")
+                anet_url_a = st.text_input("Optional Athletic.net URL for Race A", placeholder="https://www.athletic.net/CrossCountry/meet/...")
             with u_col2:
-                anet_url_b = st.text_input("Athletic.net Course B URL", placeholder="https://www.athletic.net/CrossCountry/...")
-            if st.button("Fetch Athletic.net Pages"):
-                for lbl, u_str, state_k in [("Course A", anet_url_a, "anet_raw_a"), ("Course B", anet_url_b, "anet_raw_b")]:
+                anet_url_b = st.text_input("Optional Athletic.net URL for Race B", placeholder="https://www.athletic.net/CrossCountry/meet/...")
+            if st.button("Auto-Fetch from Athletic.net URLs"):
+                for lbl, u_str, state_k in [("Race A", anet_url_a, "anet_raw_a"), ("Race B", anet_url_b, "anet_raw_b")]:
                     if u_str.strip():
                         try:
                             fetched = fetch_athletic_net_url_text(u_str)
@@ -1519,89 +1599,114 @@ with tab_rival:
                                 st.session_state[state_k] = fetched
                                 st.success(f"Loaded {len(t_check)} runner times from {lbl}!")
                             else:
-                                st.warning(f"Athletic.net protected {lbl} from direct bot fetch—highlight & copy the Top 50 table on Athletic.net and paste it below!")
+                                st.warning(f"Athletic.net blocked direct bot fetch for {lbl}—highlight & copy the Top 50 rows on Athletic.net and paste below.")
                         except Exception:
-                            st.warning(f"Could not auto-fetch {lbl}—copy & paste the Top 50 results directly into the box below.")
+                            st.warning(f"Could not auto-fetch {lbl}—copy & paste the Top 50 rows directly into the box below.")
 
-        sample_a = (
-            "1. Jordan Vance 15:42.1\n2. Liam Ortiz 15:54.4\n3. Noah Patel 16:08.0\n4. Ethan Brooks 16:15.3\n5. Caleb Kim 16:22.8\n"
-            "6. Mason Reed 16:29.5\n7. Lucas Diaz 16:34.2\n8. Owen Grant 16:40.9\n9. Isaac Chen 16:47.1\n10. Gavin Cole 16:53.6"
-        )
-        sample_b = (
-            "1. Jordan Vance 16:38.5\n2. Liam Ortiz 16:51.2\n3. Noah Patel 17:06.4\n4. Ethan Brooks 17:14.8\n5. Caleb Kim 17:21.9\n"
-            "6. Mason Reed 17:29.0\n7. Lucas Diaz 17:35.1\n8. Owen Grant 17:41.7\n9. Isaac Chen 17:49.3\n10. Gavin Cole 17:56.0"
-        )
+            ca_col, cb_col = st.columns(2)
+            with ca_col:
+                custom_name_a = st.text_input("Race / Course A Name", value="Woodbridge Varsity Race (Athletic.net)")
+                raw_a = st.text_area(
+                    "Paste up to 50 Athletic.net Results for Race A",
+                    value=st.session_state.get("anet_raw_a", ""),
+                    height=180,
+                    placeholder="Paste copied rows directly from Athletic.net here...",
+                )
+            with cb_col:
+                custom_name_b = st.text_input("Race / Course B Name", value="Mt. SAC Varsity Race (Athletic.net)")
+                raw_b = st.text_area(
+                    "Paste up to 50 Athletic.net Results for Race B",
+                    value=st.session_state.get("anet_raw_b", ""),
+                    height=180,
+                    placeholder="Paste copied rows directly from Athletic.net here...",
+                )
 
-        ca_col, cb_col = st.columns(2)
-        with ca_col:
-            course_a_name = st.text_input("Course A Name", value="Course A (e.g., Woodward Park 5K)")
-            course_a_dist = st.selectbox("Course A Race Distance", ["1.5 Miles", "2.0 Miles", "2.5 Miles", "3.0 Miles", "5000m (5K)", "6000m (6K)", "8000m (8K)", "10000m (10K)"], index=4)
-            raw_a = st.text_area(
-                "Paste up to 50 Athletic.net Runner Times for Course A",
-                value=st.session_state.get("anet_raw_a", sample_a),
-                height=190,
-            )
-        with cb_col:
-            course_b_name = st.text_input("Course B Name", value="Course B (e.g., Mt. SAC 3-Mile)")
-            course_b_dist = st.selectbox("Course B Race Distance", ["1.5 Miles", "2.0 Miles", "2.5 Miles", "3.0 Miles", "5000m (5K)", "6000m (6K)", "8000m (8K)", "10000m (10K)"], index=3)
-            raw_b = st.text_area(
-                "Paste up to 50 Athletic.net Runner Times for Course B",
-                value=st.session_state.get("anet_raw_b", sample_b),
-                height=190,
-            )
+            named_a, times_a = parse_athletic_net_results_block(raw_a, 50)
+            named_b, times_b = parse_athletic_net_results_block(raw_b, 50)
+            if times_a or times_b:
+                st.caption(f"Parsed **{len(times_a)}** times in Race A and **{len(times_b)}** times in Race B.")
 
-        named_a, times_a = parse_athletic_net_results_block(raw_a, 50)
-        named_b, times_b = parse_athletic_net_results_block(raw_b, 50)
-
-        st.caption(f"Detected **{len(times_a)}** runner times in **{course_a_name}** and **{len(times_b)}** runner times in **{course_b_name}**.")
+            # Save calibrated course to shared Turso DB so every user can pick it later
+            if len(times_a) >= 5 and len(times_b) >= 5:
+                if st.button("💾 Save Both Calibrated Athletic.net Courses to Course Library"):
+                    med_a = sorted(times_a)[len(times_a) // 2]
+                    med_b = sorted(times_b)[len(times_b) // 2]
+                    # Normalize Race A around 1.000 and set Race B proportionally
+                    fac_a = 1.0000
+                    fac_b = round(med_b / med_a, 5)
+                    cur.execute(
+                        "INSERT INTO course_profiles (course_name, distance_mi, rating_factor, sample_count) VALUES (?, ?, ?, ?) "
+                        "ON CONFLICT(course_name) DO UPDATE SET rating_factor = excluded.rating_factor, sample_count = excluded.sample_count",
+                        (custom_name_a.strip(), 3.0, fac_a, len(times_a)),
+                    )
+                    cur.execute(
+                        "INSERT INTO course_profiles (course_name, distance_mi, rating_factor, sample_count) VALUES (?, ?, ?, ?) "
+                        "ON CONFLICT(course_name) DO UPDATE SET rating_factor = excluded.rating_factor, sample_count = excluded.sample_count",
+                        (custom_name_b.strip(), 3.0, fac_b, len(times_b)),
+                    )
+                    conn.commit()
+                    safe_sync(conn)
+                    st.success(f"Saved '{custom_name_a.strip()}' and '{custom_name_b.strip()}' to the shared course dropdown!")
 
         q1, q2 = st.columns(2)
         with q1:
-            your_time_a_str = st.text_input(f"Enter Any Time on {course_a_name} (MM:SS)", value="17:15")
+            label_a_display = custom_name_a if sel_course_a == CUSTOM_OPTION else sel_course_a
+            your_time_a_str = st.text_input(f"Enter Time on {label_a_display} (MM:SS)", value="15:30")
         with q2:
-            rival_time_b_str = st.text_input(f"Optional: Rival's Time on {course_b_name} to Compare (MM:SS)", value="18:10")
-
-        dist_mi_lookup = {
-            "1.5 Miles": 1.5,
-            "2.0 Miles": 2.0,
-            "2.5 Miles": 2.5,
-            "3.0 Miles": 3.0,
-            "5000m (5K)": 3.10686,
-            "6000m (6K)": 3.72823,
-            "8000m (8K)": 4.97097,
-            "10000m (10K)": 6.21371,
-        }
+            label_b_display = custom_name_b if sel_course_b == CUSTOM_OPTION else sel_course_b
+            rival_time_b_str = st.text_input(f"Optional: Rival's Time on {label_b_display} (MM:SS)", value="16:35")
 
         in_sec_a = parse_time_to_seconds(your_time_a_str)
-        if times_a and times_b and in_sec_a:
-            conv_sec_b, method_desc, matched_df = compute_50_runner_course_conversion(
-                named_a,
-                times_a,
-                dist_mi_lookup[course_a_dist],
-                named_b,
-                times_b,
-                dist_mi_lookup[course_b_dist],
-                in_sec_a,
-            )
+        if in_sec_a:
+            if times_a and times_b and use_custom_50:
+                conv_sec_b, mult_ratio, method_desc, matched_df = compute_50_runner_course_conversion(
+                    named_a,
+                    times_a,
+                    named_b,
+                    times_b,
+                    in_sec_a,
+                )
+            elif sel_course_a != CUSTOM_OPTION and sel_course_b != CUSTOM_OPTION:
+                fac_a = all_courses_dict[sel_course_a]["factor"]
+                fac_b = all_courses_dict[sel_course_b]["factor"]
+                mult_ratio = fac_b / fac_a
+                conv_sec_b = in_sec_a * mult_ratio
+                method_desc = f"Course Rating Multiplier: {mult_ratio:.4f}x ({sel_course_a} → {sel_course_b})"
+                matched_df = pd.DataFrame()
+            else:
+                conv_sec_b = None
+                method_desc = ""
+                matched_df = pd.DataFrame()
 
-            st.success(f"**Equivalent Time on {course_b_name} ({course_b_dist}):** `{format_seconds_to_pace(conv_sec_b, True)}`")
-            st.caption(method_desc)
+            if conv_sec_b:
+                diff_seconds = round(conv_sec_b - in_sec_a, 1)
+                st.success(
+                    f"**Equivalent Time on {label_b_display}:** `{format_seconds_to_pace(conv_sec_b, True)}` "
+                    f"(`{diff_seconds:+.1f}s` {'slower' if diff_seconds > 0 else 'faster'} than {your_time_a_str})"
+                )
+                st.caption(method_desc)
 
-            riv_sec_b = parse_time_to_seconds(rival_time_b_str)
-            if riv_sec_b:
-                diff_b = round(riv_sec_b - conv_sec_b, 1)
-                if diff_b > 0:
-                    st.info(f"🏆 Your `{your_time_a_str}` on {course_a_name} converts to **`{format_seconds_to_pace(conv_sec_b, True)}`**—beating your rival's `{rival_time_b_str}` on {course_b_name} by **{diff_b} seconds**!")
-                elif diff_b < 0:
-                    st.warning(f"⚔️ Your `{your_time_a_str}` on {course_a_name} converts to **`{format_seconds_to_pace(conv_sec_b, True)}`**—trailing your rival's `{rival_time_b_str}` on {course_b_name} by **{abs(diff_b)} seconds**.")
-                else:
-                    st.info("Exact course-adjusted tie!")
+                riv_sec_b = parse_time_to_seconds(rival_time_b_str)
+                if riv_sec_b:
+                    diff_b = round(riv_sec_b - conv_sec_b, 1)
+                    if diff_b > 0:
+                        st.info(
+                            f"🏆 Your `{your_time_a_str}` on **{label_a_display}** converts to **`{format_seconds_to_pace(conv_sec_b, True)}`**—"
+                            f"beating your rival's `{rival_time_b_str}` on **{label_b_display}** by **{diff_b} seconds**!"
+                        )
+                    elif diff_b < 0:
+                        st.warning(
+                            f"⚔️ Your `{your_time_a_str}` on **{label_a_display}** converts to **`{format_seconds_to_pace(conv_sec_b, True)}`**—"
+                            f"trailing your rival's `{rival_time_b_str}` on **{label_b_display}** by **{abs(diff_b)} seconds**."
+                        )
+                    else:
+                        st.info("Exact course-adjusted tie!")
 
-            if not matched_df.empty:
-                with st.expander(f"View {len(matched_df)} Matched Athletic.net Runners Used in Conversion"):
-                    st.dataframe(matched_df, use_container_width=True, hide_index=True)
-        else:
-            st.info("Paste runner times from Athletic.net for both courses above to calculate the exact course conversion.")
+                if not matched_df.empty:
+                    with st.expander(f"View {len(matched_df)} Matched Athletic.net Runners Used in Conversion"):
+                        st.dataframe(matched_df, use_container_width=True, hide_index=True)
+            else:
+                st.info("Paste at least 1 runner time in both Race A and Race B above (or pick two built-in courses from the dropdowns).")
 
     with conv_event_tab:
         ec1, ec2 = st.columns(2)
