@@ -6,7 +6,16 @@ import urllib.parse
 import requests
 from datetime import datetime, timedelta
 import pandas as pd
+import os
+import libsql_experimental as libsql
 
+def get_db():
+    url = os.getenv("TURSO_DATABASE_URL")
+    token = os.getenv("TURSO_AUTH_TOKEN")
+    if url and token:
+        return libsql.connect("runningrivals.db", sync_url=url, auth_token=token)
+    return libsql.connect("runningrivals.db")
+    
 st.set_page_config(page_title="RunningRivals.net", page_icon="🏃", layout="wide")
 
 # --- ONLY TEXT IS WHITE: EVERYTHING ELSE IS BLACK / DARK BLUE ---
