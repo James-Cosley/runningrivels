@@ -8,25 +8,24 @@ import requests
 from datetime import datetime, timedelta
 import pandas as pd
 import tornado.web
-import streamlit as st
-import libsql_experimental as libsql
+import gc
+import tornado.web
+from tornado.routing import Rule, PathMatches
 
-# ---------------------------------------------------------
-# 1. SERVE /ads.txt & INJECT ADSENSE INTO STATIC <head>
-# ---------------------------------------------------------
 class AdsTxtHandler(tornado.web.RequestHandler):
     def get(self):
         self.set_header("Content-Type", "text/plain; charset=utf-8")
         self.write("google.com, pub-8959255234600715, DIRECT, f08c47fec0942fa0\n")
 
-
 def register_ads_txt():
     for obj in gc.get_objects():
         if isinstance(obj, tornado.web.Application):
             if not getattr(obj, "_ads_txt_registered", False):
-                obj.add_handlers(r".*", [(r"/ads\.txt", AdsTxtHandler)])
+                rule = Rule(PathMatches(r"/ads\.txt"), AdsTxtHandler)
+                obj.default_router.rules.insert(0, rule)
                 obj._ads_txt_registered = True
 
+register_ads_txt()
 
 def inject_adsense_into_head():
     adsense_script = (
