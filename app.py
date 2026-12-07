@@ -19,11 +19,86 @@ try:
 except ImportError:
     HAS_PIL = False
 
+# Front-loaded SEO title for Google Search ("running", "running rivals", "running tracker")
 st.set_page_config(
-    page_title="Running Rivals | Cross-Team Rivals, AI Athletic.net Converter & VDOT",
+    page_title="Running Rivals | Free Running Tracker, Cross-Team Rivalries & Athletic.net Converter",
     page_icon="🏃",
     layout="wide",
+    menu_items={
+        "About": "Running Rivals — Free running mileage tracker, cross-team rivalry challenges, AI Athletic.net course converter, VDOT pace calculator, and NCAA recruiting standards."
+    },
 )
+
+
+# ---------------------------------------------------------
+# SEO Metadata, OpenGraph & Schema.org JSON-LD Injector
+# ---------------------------------------------------------
+def inject_seo_metadata():
+    canonical_url = os.environ.get("CANONICAL_URL", "https://runningrivels.com").strip().rstrip("/")
+    schema_json = {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Running Rivals",
+        "alternateName": ["Running Rivals Tracker", "RunningRivels"],
+        "url": canonical_url,
+        "applicationCategory": "SportsApplication",
+        "operatingSystem": "Web, iOS, Android",
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+        "description": (
+            "Running Rivals is a free running tracker and cross-team rivalry platform featuring "
+            "an AI Athletic.net course-to-course converter, 100m vs 1600m event equalizer, "
+            "Jack Daniels VDOT calculator, negative split planner, and NCAA recruiting standards."
+        ),
+        "featureList": [
+            "Running mileage and streak tracker",
+            "Cross-team head-to-head running rivalries",
+            "AI Athletic.net course-to-course time converter",
+            "100m sprinter vs 1600m and 5K performance equalizer",
+            "Positive, even, and negative race split calculator",
+            "NCAA D1, D2, D3, and NAIA recruiting standards checker",
+        ],
+    }
+    seo_html = f"""
+    <script>
+      (function() {{
+        try {{
+          const doc = window.parent.document;
+          const head = doc.head;
+          const setMeta = (attrName, attrVal, content) => {{
+            let tag = head.querySelector(`meta[${{attrName}}="${{attrVal}}"]`);
+            if (!tag) {{
+              tag = doc.createElement('meta');
+              tag.setAttribute(attrName, attrVal);
+              head.appendChild(tag);
+            }}
+            tag.setAttribute('content', content);
+          }};
+          setMeta('name', 'description', 'Running Rivals: Free running mileage tracker, head-to-head team rivalries, AI Athletic.net course converter (Woodbridge to Mt. SAC), VDOT calculator, and split timer.');
+          setMeta('name', 'robots', 'index, follow');
+          setMeta('property', 'og:title', 'Running Rivals | Free Running Tracker & Cross-Team Rivalries');
+          setMeta('property', 'og:description', 'Track your daily running mileage, challenge rivals across schools, convert any Athletic.net race with AI, and calculate VDOT training paces.');
+          setMeta('property', 'og:type', 'website');
+          setMeta('property', 'og:url', '{canonical_url}');
+          let canon = head.querySelector('link[rel="canonical"]');
+          if (!canon) {{
+            canon = doc.createElement('link');
+            canon.setAttribute('rel', 'canonical');
+            head.appendChild(canon);
+          }}
+          canon.setAttribute('href', '{canonical_url}');
+
+          let ld = head.querySelector('script[type="application/ld+json"]');
+          if (!ld) {{
+            ld = doc.createElement('script');
+            ld.setAttribute('type', 'application/ld+json');
+            head.appendChild(ld);
+          }}
+          ld.textContent = {json.dumps(json.dumps(schema_json))};
+        }} catch(e) {{}}
+      }})();
+    </script>
+    """
+    components.html(seo_html, height=0)
 
 
 # ---------------------------------------------------------
@@ -1221,6 +1296,7 @@ def render_splits_and_vdot_tools(default_5k_pr: str = "18:30", target_weekly_mil
 # App Initialization & Session State
 # ---------------------------------------------------------
 init_db()
+inject_seo_metadata()
 
 if "user" not in st.session_state:
     st.session_state["user"] = None
@@ -1238,8 +1314,8 @@ st.markdown(
 
 hdr_left, hdr_right = st.columns([4, 1.3])
 with hdr_left:
-    st.title("🏃 RUNNING RIVALS")
-    st.caption("Cross-Team Rivalries • AI Athletic.net Course Converter • Relay Optimizer • NCAA Recruiting & VDOT")
+    st.title("🏃 RUNNING RIVALS — Running Tracker & Cross-Team Rivalries")
+    st.caption("Free Running Mileage Tracker • Cross-Team Rivalries • AI Athletic.net Course Converter • NCAA Recruiting & VDOT")
 with hdr_right:
     st.write("")
     active_webhook = ""
@@ -1249,7 +1325,7 @@ with hdr_right:
     render_help_center(active_webhook)
 
 # ---------------------------------------------------------
-# Logged-Out Landing View (Supports ?crew=TeamName Links)
+# Logged-Out Landing View (SEO-Rich Public Content + ?crew= Links)
 # ---------------------------------------------------------
 if not st.session_state["user"]:
     left_col, right_col = st.columns([1.05, 1.15])
@@ -1318,7 +1394,7 @@ if not st.session_state["user"]:
                 LIMIT 15
             """, (query_crew,))
         else:
-            st.subheader("🔥 Live Community Mileage Leaders")
+            st.subheader("🔥 Live Community Running Mileage Leaders")
             cur.execute("""
                 SELECT u.username, u.team, COALESCE(SUM(r.miles), 0) as total_miles, COUNT(r.id) as run_count
                 FROM users u
@@ -1333,15 +1409,25 @@ if not st.session_state["user"]:
             df_lead["Total Miles"] = df_lead["Total Miles"].round(1)
             st.dataframe(df_lead, use_container_width=True, hide_index=True)
         else:
-            st.info("Create an account to claim #1 on the mileage leaderboard.")
+            st.info("Create a free account to claim #1 on the running mileage leaderboard.")
+
+        st.markdown(
+            "### Why Runners & Cross Country Teams Use Running Rivals\n"
+            "**Running Rivals** (`runningrivels.com`) is a free running log, track & cross country calculator, "
+            "and head-to-head rivalry app built for high school, college, and club runners:\n"
+            "- **Cross-Team Running Rivalries:** Challenge any runner from your school or a rival team in weekly mileage battles.\n"
+            "- **AI Athletic.net Course Converter:** Convert times automatically between Woodbridge, Mt. SAC, Woodward Park, Crystal Springs, and any race on Athletic.net.\n"
+            "- **100m Sprinter vs. 1600m / 5K Equalizer:** Compare sprint times against distance PRs on a 1,000-point scale.\n"
+            "- **Free GPX Watch Splits, VDOT Paces & NCAA Recruiting Standards:** Built-in Jack Daniels VDOT training zones, negative split pacing plans, and D1/D2/D3 recruiting benchmarks."
+        )
 
     with right_col:
         render_splits_and_vdot_tools()
 
-    with st.expander("Privacy Policy & Terms"):
+    with st.expander("About Running Rivals, Privacy Policy & Terms"):
         st.write(
-            "Running Rivals stores your username, logged workout mileage, and optional race PRs "
-            "to power team leaderboards and running streak tracking. Google AdSense may use cookies "
+            "Running Rivals stores your username, logged running mileage, and optional race PRs "
+            "to power team leaderboards, cross-school rivalries, and running streak tracking. Google AdSense may use cookies "
             "to serve relevant ads."
         )
     st.stop()
@@ -1500,9 +1586,6 @@ k4.metric("⚔️ Locked Rival", f"{user_rival} ({rival_team_display})" if user_
 
 prog_pct = min(week_miles / max(weekly_goal, 1.0), 1.0)
 st.progress(prog_pct, text=f"Weekly Mileage Goal Progress: {int(prog_pct * 100)}%")
-
-# Uncomment and insert your AdSense ad unit ID once AdSense flips to 'Ready':
-# render_adsense_slot("YOUR_AD_SLOT_ID")
 
 # ---------------------------------------------------------
 # Main Navigation Tabs (Rivalries FIRST, AI Course & Event Converter SECOND)
@@ -2219,7 +2302,6 @@ with tab_board:
 
     if len(leg_inputs) == 4:
         sorted_legs = sorted(leg_inputs, key=lambda x: x[1])
-        # Optimal order: 2nd fastest Lead-off, 3rd fastest 2nd leg, 4th fastest 3rd leg, Fastest Anchor
         optimal_order = [sorted_legs[1], sorted_legs[2], sorted_legs[3], sorted_legs[0]]
         total_relay_sec = sum(x[1] for x in optimal_order)
         st.success(
