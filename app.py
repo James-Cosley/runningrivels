@@ -1,4 +1,5 @@
 import base64
+import csv
 import hashlib
 import hmac
 import io
@@ -9,6 +10,7 @@ import pathlib
 import re
 import urllib.request
 import xml.etree.ElementTree as ET
+import zipfile
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -73,7 +75,7 @@ def _patch_streamlit_index_html():
                 "<title>Running Rivals | Match Your PR &amp; Race Weekly Mileage</title>",
             )
             seo_head = (
-                '<meta name="description" content="Running Rivals: Match with runners near your PR, log workouts, compare XC courses, and race weekly mileage." />\n'
+                '<meta name="description" content="Running Rivals: Match with runners near your PR, log workouts, map routes, import Strava data, and race weekly mileage." />\n'
                 f'<link rel="canonical" href="{SITE_URL}/" />\n'
                 "</head>"
             )
@@ -91,7 +93,7 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="collapsed",
     menu_items={
-        "About": "Running Rivals — Match your PR, race weekly mileage, and compare courses."
+        "About": "Running Rivals — Match your PR, map runs, import Strava data, and race weekly mileage."
     },
 )
 
@@ -182,8 +184,8 @@ def inject_seo_metadata():
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
         "description": (
             "Running Rivals is a competitive running log and team analytics platform featuring "
-            "Athletic.net rival matchmaking across 100m to Marathon, run logs with photos, "
-            "team workouts, course time conversion, VDOT zones, and NCAA recruiting standards."
+            "Athletic.net rival matchmaking across 100m to Marathon, Strava archive imports, "
+            "interactive route mapping, team chat, course conversion, and NCAA recruiting standards."
         ),
     }
     seo_html = f"""
@@ -201,10 +203,10 @@ def inject_seo_metadata():
             }}
             tag.setAttribute('content', content);
           }};
-          setMeta('name', 'description', 'Running Rivals: Match with runners near your PR, publish run logs with photos, and benchmark NCAA recruiting standards.');
+          setMeta('name', 'description', 'Running Rivals: Match with runners near your PR, map routes, import Strava data, and race weekly mileage.');
           setMeta('name', 'robots', 'index, follow');
           setMeta('property', 'og:title', 'Running Rivals | Match Your PR & Race Weekly Mileage');
-          setMeta('property', 'og:description', 'Match with runners near your PR, publish run logs with photos, and track team mileage.');
+          setMeta('property', 'og:description', 'Match with runners near your PR, map runs, import Strava exports, and track team mileage.');
           setMeta('property', 'og:type', 'website');
           setMeta('property', 'og:url', '{SITE_URL}');
           let canon = head.querySelector('link[rel="canonical"]');
@@ -292,6 +294,7 @@ def init_db():
             pr_3200 TEXT DEFAULT '',
             pr_5k TEXT DEFAULT '',
             rival TEXT DEFAULT '',
+            rivals_list TEXT DEFAULT '[]',
             contest_mode TEXT DEFAULT 'Weekly Mileage',
             weekly_goal REAL DEFAULT 25.0,
             goal_race_name TEXT DEFAULT '',
@@ -314,12 +317,32 @@ def init_db():
             start_lon REAL DEFAULT NULL,
             end_lat REAL DEFAULT NULL,
             end_lon REAL DEFAULT NULL,
+            route_coords TEXT DEFAULT '',
             rpe INTEGER DEFAULT 5,
             soreness TEXT DEFAULT 'Fresh',
             elev_gain_ft REAL DEFAULT 0.0,
             surface TEXT DEFAULT 'Road',
             photo_b64 TEXT DEFAULT '',
             is_public INTEGER DEFAULT 1
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS follows (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            follower TEXT NOT NULL,
+            following TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(follower, following)
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS pr_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            event_name TEXT NOT NULL,
+            mark_str TEXT NOT NULL,
+            seconds REAL NOT NULL,
+            recorded_date TEXT NOT NULL
         )
     """)
     cur.execute("""
@@ -388,6 +411,7 @@ def init_db():
 
     for alter_sql in [
         "ALTER TABLE users ADD COLUMN recovery_pin_hash TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN rivals_list TEXT DEFAULT '[]'",
         "ALTER TABLE users ADD COLUMN contest_mode TEXT DEFAULT 'Weekly Mileage'",
         "ALTER TABLE users ADD COLUMN weekly_goal REAL DEFAULT 25.0",
         "ALTER TABLE users ADD COLUMN goal_race_name TEXT DEFAULT ''",
@@ -408,6 +432,7 @@ def init_db():
         "ALTER TABLE runs ADD COLUMN start_lon REAL DEFAULT NULL",
         "ALTER TABLE runs ADD COLUMN end_lat REAL DEFAULT NULL",
         "ALTER TABLE runs ADD COLUMN end_lon REAL DEFAULT NULL",
+        "ALTER TABLE runs ADD COLUMN route_coords TEXT DEFAULT ''",
         "ALTER TABLE runs ADD COLUMN rpe INTEGER DEFAULT 5",
         "ALTER TABLE runs ADD COLUMN soreness TEXT DEFAULT 'Fresh'",
         "ALTER TABLE runs ADD COLUMN elev_gain_ft REAL DEFAULT 0.0",
@@ -561,7 +586,6 @@ def compute_last_week_recap(my_runs, rival_runs, today_dt) -> tuple[float, float
 
 
 def compute_best_weekly_effort_points(run_tuples, week_start_dt) -> float:
-    """Evaluates best single run of the week using the 1000-pt performance scale."""
     best_pts = 0.0
     for r_dt, r_mi, r_min in run_tuples:
         if parse_run_date_safe(r_dt) >= week_start_dt and float(r_mi) > 0 and float(r_min) > 0:
@@ -614,6 +638,38 @@ def format_seconds_to_pace(sec: float, include_hundredths: bool = False) -> str:
         mins += 1
         whole_sec = 0
     return f"{mins}:{whole_sec:02d}"
+
+
+def check_and_record_automatic_pr(conn, cur, username: str, miles: float, minutes: float, run_date_str: str, my_all_prs: dict) -> str | None:
+    """Detects if a logged run matches a standard race distance and beats the runner's saved PR."""
+    if miles <= 0 or minutes <= 0:
+        return None
+    total_sec = minutes * 60.0
+    distance_windows = [
+        ("1600m", 0.98, 1.02, "pr_1600"),
+        ("3 Mile", 2.95, 3.04, "pr_3mi"),
+        ("5K", 3.05, 3.16, "pr_5k"),
+        ("Half Marathon", 13.0, 13.25, "pr_half"),
+        ("Marathon", 26.0, 26.45, "pr_marathon"),
+    ]
+    for ev_name, min_mi, max_mi, db_col in distance_windows:
+        if min_mi <= miles <= max_mi:
+            old_mark = my_all_prs.get(ev_name, "")
+            old_sec = parse_time_to_seconds(old_mark)
+            new_mark = format_seconds_to_pace(total_sec, include_hundredths=(ev_name == "1600m"))
+            if old_sec is None or total_sec < (old_sec - 0.5):
+                cur.execute(f"UPDATE users SET {db_col} = ? WHERE username = ?", (new_mark, username))
+                cur.execute(
+                    "INSERT INTO pr_history (username, event_name, mark_str, seconds, recorded_date) VALUES (?, ?, ?, ?, ?)",
+                    (username, ev_name, new_mark, float(total_sec), run_date_str),
+                )
+                conn.commit()
+                safe_sync(conn)
+                if old_sec:
+                    diff_s = round(old_sec - total_sec, 1)
+                    return f"NEW {ev_name} PR! {new_mark} (beat previous {old_mark} by {diff_s}s)"
+                return f"FIRST {ev_name} PR RECORDED: {new_mark}!"
+    return None
 
 
 # ---------------------------------------------------------
@@ -991,7 +1047,7 @@ def altitude_vo2_retention(elevation_ft: float) -> float:
 
 
 # ---------------------------------------------------------
-# GPX File Parser with Elevation Gain, GAP & Splits
+# GPX & Strava Bulk Archive (ZIP / CSV) Parser
 # ---------------------------------------------------------
 def haversine_meters(lat1, lon1, lat2, lon2) -> float:
     r_lat1, r_lon1 = map(math.radians, (lat1, lon1))
@@ -1002,9 +1058,8 @@ def haversine_meters(lat1, lon1, lat2, lon2) -> float:
     return 6371000.0 * 2.0 * math.asin(math.sqrt(a))
 
 
-def parse_gpx_file(uploaded_file):
-    uploaded_file.seek(0)
-    tree = ET.parse(uploaded_file)
+def parse_gpx_bytes(raw_bytes: bytes):
+    tree = ET.parse(io.BytesIO(raw_bytes))
     root = tree.getroot()
 
     ns = {"gpx": "http://www.topografix.com/GPX/1/1"}
@@ -1110,12 +1165,17 @@ def parse_gpx_file(uploaded_file):
         gap_pace_str = format_seconds_to_pace(flat_equiv_sec)
 
     trimmed_coords = [
-        (points[i][0], points[i][1])
+        [round(points[i][0], 5), round(points[i][1], 5)]
         for i in range(len(points))
-        if 200.0 <= cum_distances[i] <= max(total_meters - 200.0, 200.0)
+        if 150.0 <= cum_distances[i] <= max(total_meters - 150.0, 150.0)
     ]
     if len(trimmed_coords) < 2:
-        trimmed_coords = [(p[0], p[1]) for p in points]
+        trimmed_coords = [[round(p[0], 5), round(p[1], 5)] for p in points]
+
+    # Downsample route polyline to max 120 points for fast DB storage & map rendering
+    if len(trimmed_coords) > 120:
+        step = len(trimmed_coords) / 120.0
+        trimmed_coords = [trimmed_coords[int(i * step)] for i in range(120)]
 
     name_el = root.find(".//gpx:trk/gpx:name", ns) or root.find(".//{*}trk/{*}name")
     title = name_el.text.strip() if (name_el is not None and name_el.text) else "Watch Workout"
@@ -1131,9 +1191,137 @@ def parse_gpx_file(uploaded_file):
         "start_lon": points[0][1],
         "end_lat": points[-1][0],
         "end_lon": points[-1][1],
+        "route_coords": trimmed_coords,
         "map_df": pd.DataFrame(trimmed_coords, columns=["lat", "lon"]),
         "splits_df": pd.DataFrame(mile_splits),
     }
+
+
+def parse_gpx_file(uploaded_file):
+    uploaded_file.seek(0)
+    return parse_gpx_bytes(uploaded_file.read())
+
+
+def _parse_strava_date(raw_date: str) -> str:
+    raw_date = str(raw_date or "").strip()
+    for fmt in ("%b %d, %Y, %I:%M:%S %p", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%SZ", "%m/%d/%Y %H:%M:%S", "%Y-%m-%d"):
+        try:
+            return str(datetime.strptime(raw_date, fmt).date())
+        except ValueError:
+            continue
+    return str(get_local_today())
+
+
+def parse_strava_bulk_export(uploaded_file) -> list[dict]:
+    """Parses a full Strava Bulk Export .ZIP or standalone activities.csv into normalized run dicts."""
+    uploaded_file.seek(0)
+    raw = uploaded_file.read()
+    fname = uploaded_file.name.lower()
+    extracted_runs = []
+
+    def parse_activities_csv_text(csv_text: str, gpx_lookup: dict | None = None):
+        reader = csv.DictReader(io.StringIO(csv_text))
+        for row in reader:
+            act_type = (row.get("Activity Type") or row.get("type") or "").strip().lower()
+            if act_type and "run" not in act_type:
+                continue
+
+            raw_dist = row.get("Distance") or row.get("distance") or "0"
+            try:
+                dist_val = float(str(raw_dist).replace(",", ""))
+            except ValueError:
+                dist_val = 0.0
+
+            # Strava activities.csv stores Distance in km (or meters if > 1000 for typical runs)
+            if dist_val > 500:
+                miles = round(dist_val / 1609.344, 2)
+            else:
+                miles = round(dist_val * 0.621371, 2)
+
+            raw_time = row.get("Moving Time") or row.get("Elapsed Time") or row.get("moving_time") or "0"
+            try:
+                sec_val = float(str(raw_time).replace(",", ""))
+            except ValueError:
+                sec_val = 0.0
+            minutes = round(max(sec_val / 60.0, 0.1), 1)
+
+            if miles < 0.1 or minutes < 0.5:
+                continue
+
+            run_dt = _parse_strava_date(row.get("Activity Date") or row.get("start_date_local") or "")
+            act_name = (row.get("Activity Name") or row.get("name") or "Strava Run").strip()
+            act_desc = (row.get("Activity Description") or "").strip()
+            notes = f"{act_name} — {act_desc}".strip(" —") if act_desc else act_name
+            shoe = (row.get("Activity Gear") or "").strip()
+
+            elev_raw = row.get("Elevation Gain") or "0"
+            try:
+                elev_ft = round(float(str(elev_raw).replace(",", "")) * 3.28084, 0)
+            except ValueError:
+                elev_ft = 0.0
+
+            s_lat = s_lon = e_lat = e_lon = None
+            r_coords_json = ""
+            rel_file = (row.get("Filename") or "").strip()
+            if gpx_lookup and rel_file:
+                base_fn = os.path.basename(rel_file).lower()
+                if base_fn in gpx_lookup:
+                    gpx_parsed = gpx_lookup[base_fn]
+                    s_lat = gpx_parsed["start_lat"]
+                    s_lon = gpx_parsed["start_lon"]
+                    e_lat = gpx_parsed["end_lat"]
+                    e_lon = gpx_parsed["end_lon"]
+                    r_coords_json = json.dumps(gpx_parsed["route_coords"])
+
+            extracted_runs.append({
+                "run_date": run_dt,
+                "miles": miles,
+                "minutes": minutes,
+                "notes": notes,
+                "shoe": shoe,
+                "elev_gain_ft": elev_ft,
+                "start_lat": s_lat,
+                "start_lon": s_lon,
+                "end_lat": e_lat,
+                "end_lon": e_lon,
+                "route_coords": r_coords_json,
+            })
+
+    if fname.endswith(".zip"):
+        with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+            gpx_map = {}
+            for member in zf.namelist():
+                if member.lower().endswith(".gpx"):
+                    try:
+                        parsed_g = parse_gpx_bytes(zf.read(member))
+                        if parsed_g:
+                            gpx_map[os.path.basename(member).lower()] = parsed_g
+                    except Exception:
+                        pass
+
+            csv_members = [m for m in zf.namelist() if m.lower().endswith("activities.csv")]
+            if csv_members:
+                csv_str = zf.read(csv_members[0]).decode("utf-8", errors="ignore")
+                parse_activities_csv_text(csv_str, gpx_lookup=gpx_map)
+            else:
+                for g_info in gpx_map.values():
+                    extracted_runs.append({
+                        "run_date": str(g_info["date"]),
+                        "miles": g_info["miles"],
+                        "minutes": g_info["minutes"] or 25.0,
+                        "notes": g_info["title"],
+                        "shoe": "",
+                        "elev_gain_ft": g_info["elev_gain_ft"],
+                        "start_lat": g_info["start_lat"],
+                        "start_lon": g_info["start_lon"],
+                        "end_lat": g_info["end_lat"],
+                        "end_lon": g_info["end_lon"],
+                        "route_coords": json.dumps(g_info["route_coords"]),
+                    })
+    else:
+        parse_activities_csv_text(raw.decode("utf-8", errors="ignore"))
+
+    return extracted_runs
 
 
 def find_matched_course_comparison(my_runs, new_miles, new_minutes, s_lat, s_lon, e_lat, e_lon):
@@ -1163,6 +1351,133 @@ def find_matched_course_comparison(my_runs, new_miles, new_minutes, s_lat, s_lon
 
 
 # ---------------------------------------------------------
+# Interactive Click-to-Draw Route Mapper (Leaflet + OSM)
+# ---------------------------------------------------------
+def render_interactive_route_mapper(center_lat: float = 33.042, center_lon: float = -116.868):
+    map_html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+      <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+      <style>
+        body {{ margin: 0; font-family: Inter, sans-serif; background: #0f172a; color: #f8fafc; }}
+        #toolbar {{
+          display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+          padding: 8px 10px; background: #1e293b; border-bottom: 1px solid #334155;
+        }}
+        button {{
+          background: #0284c7; color: #fff; border: none; padding: 6px 12px;
+          border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 13px;
+        }}
+        button.sec {{ background: #334155; }}
+        button.danger {{ background: #dc2626; }}
+        #map {{ height: 320px; width: 100%; }}
+        #status {{ font-size: 13px; font-weight: 600; color: #38bdf8; margin-left: auto; }}
+        #outputBox {{
+          padding: 8px 10px; background: #131c31; font-size: 12px;
+          display: flex; gap: 8px; align-items: center;
+        }}
+        input {{
+          flex: 1; background: #1e293b; color: #f8fafc; border: 1px solid #334155;
+          padding: 6px 8px; border-radius: 6px; font-size: 12px;
+        }}
+      </style>
+    </head>
+    <body>
+      <div id="toolbar">
+        <button type="button" onclick="locateMe()">My Location</button>
+        <button type="button" class="sec" onclick="undoPoint()">Undo Point</button>
+        <button type="button" class="danger" onclick="clearMap()">Clear</button>
+        <span id="status">Tap map to draw route: 0.00 mi</span>
+      </div>
+      <div id="map"></div>
+      <div id="outputBox">
+        <input id="routePayload" readonly placeholder="Tap points on the map above, then copy route code..." />
+        <button type="button" onclick="copyPayload()">Copy Route</button>
+      </div>
+      <script>
+        const map = L.map('map').setView([{center_lat}, {center_lon}], 13);
+        L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
+          maxZoom: 19,
+          attribution: '&copy; OpenStreetMap'
+        }}).addTo(map);
+
+        let pts = [];
+        let markers = [];
+        let poly = L.polyline([], {{ color: '#0284c7', weight: 5 }}).addTo(map);
+
+        function haversineMiles(lat1, lon1, lat2, lon2) {{
+          const R = 3958.8;
+          const dLat = (lat2 - lat1) * Math.PI / 180;
+          const dLon = (lon2 - lon1) * Math.PI / 180;
+          const a = Math.sin(dLat/2)**2 + Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLon/2)**2;
+          return R * 2 * Math.asin(Math.sqrt(a));
+        }}
+
+        function recalc() {{
+          poly.setLatLngs(pts);
+          let miles = 0;
+          for (let i = 1; i < pts.length; i++) {{
+            miles += haversineMiles(pts[i-1][0], pts[i-1][1], pts[i][0], pts[i][1]);
+          }}
+          const rounded = Math.round(miles * 100) / 100;
+          document.getElementById('status').innerText = 'Route Distance: ' + rounded.toFixed(2) + ' mi (' + pts.length + ' pts)';
+          if (pts.length >= 2) {{
+            document.getElementById('routePayload').value = JSON.stringify({{ miles: rounded, coords: pts }});
+          }} else {{
+            document.getElementById('routePayload').value = '';
+          }}
+        }}
+
+        map.on('click', function(e) {{
+          const lat = Math.round(e.latlng.lat * 100000) / 100000;
+          const lng = Math.round(e.latlng.lng * 100000) / 100000;
+          pts.push([lat, lng]);
+          const m = L.circleMarker([lat, lng], {{ radius: 5, color: '#38bdf8', fillOpacity: 1 }}).addTo(map);
+          markers.push(m);
+          recalc();
+        }});
+
+        function undoPoint() {{
+          if (pts.length > 0) {{
+            pts.pop();
+            const m = markers.pop();
+            if (m) map.removeLayer(m);
+            recalc();
+          }}
+        }}
+
+        function clearMap() {{
+          pts = [];
+          markers.forEach(m => map.removeLayer(m));
+          markers = [];
+          recalc();
+        }}
+
+        function locateMe() {{
+          if (navigator.geolocation) {{
+            navigator.geolocation.getCurrentPosition(pos => {{
+              map.setView([pos.coords.latitude, pos.coords.longitude], 14);
+            }});
+          }}
+        }}
+
+        function copyPayload() {{
+          const box = document.getElementById('routePayload');
+          if (!box.value) return;
+          box.select();
+          navigator.clipboard.writeText(box.value);
+          document.getElementById('status').innerText = 'Copied! Paste into Map Route box below.';
+        }}
+      </script>
+    </body>
+    </html>
+    """
+    components.html(map_html, height=415)
+
+
+# ---------------------------------------------------------
 # Help & Device Integration Popover (Includes Cloud Sync Badge)
 # ---------------------------------------------------------
 def render_help_center(webhook_url: str = ""):
@@ -1181,7 +1496,12 @@ def render_help_center(webhook_url: str = ""):
             unsafe_allow_html=True,
         )
 
-        h_watch, h_shortcut, h_rival = st.tabs(["Watch Sync", "iOS Shortcut", "How It Works"])
+        h_strava, h_watch, h_shortcut = st.tabs(["Strava Import", "Watch Sync", "iOS Shortcut"])
+        with h_strava:
+            st.markdown(
+                "1. On Strava.com go to **Settings → My Account → Download or Delete Your Account → Request Your Archive**.\n"
+                "2. Upload the `.ZIP` file (or `activities.csv`) inside **Log Run → Import Strava Data**."
+            )
         with h_watch:
             st.markdown(
                 "1. Copy your **Webhook URL** in **Log Run**.\n"
@@ -1194,11 +1514,6 @@ def render_help_center(webhook_url: str = ""):
             st.markdown(
                 "1. Open **Apple Shortcuts** → **Find Health Samples** (`Workouts`, Limit `1`).\n"
                 "2. Add **Get Contents of URL** (`POST` JSON with `miles`, `minutes`, `date`)."
-            )
-
-        with h_rival:
-            st.markdown(
-                "Match with a runner near your PR, lock them in as your rival, and race weekly mileage Monday–Sunday."
             )
 
 
@@ -1791,17 +2106,19 @@ if not st.session_state["user"]:
                                     if st.session_state["pending_rival"] != new_u.strip()
                                     else ""
                                 )
+                                init_rivals_json = json.dumps([locked_riv]) if locked_riv else "[]"
                                 p_ev, p_val = st.session_state["pending_pr"]
                                 db_col = EVENT_TO_DB_COL.get(p_ev, "pr_1600")
                                 cur.execute(
-                                    f"INSERT INTO users (username, password_hash, recovery_pin_hash, team, rival, {db_col}) "
-                                    "VALUES (?, ?, ?, ?, ?, ?)",
+                                    f"INSERT INTO users (username, password_hash, recovery_pin_hash, team, rival, rivals_list, {db_col}) "
+                                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
                                     (
                                         new_u.strip(),
                                         hash_password(new_p),
                                         hash_password(new_pin.strip()),
                                         new_team.strip(),
                                         locked_riv,
+                                        init_rivals_json,
                                         p_val,
                                     ),
                                 )
@@ -1950,7 +2267,7 @@ if not st.session_state["user"]:
     st.divider()
     st.caption(f"Running Rivals • {SITE_DISPLAY}")
     st.stop()
-    # ---------------------------------------------------------
+# ---------------------------------------------------------
 # Logged-In Athlete Dashboard
 # ---------------------------------------------------------
 username = st.session_state["user"]
@@ -1959,11 +2276,11 @@ cur = conn.cursor()
 
 cur.execute(
     "SELECT team, pr_100, pr_200, pr_400, pr_800, pr_1200, pr_1600, pr_3mi, pr_5k, pr_half, pr_marathon, "
-    "pr_custom_event, pr_custom_time, rival, COALESCE(contest_mode, 'Weekly Mileage'), weekly_goal, goal_race_name, goal_race_date "
+    "pr_custom_event, pr_custom_time, rival, COALESCE(rivals_list, '[]'), COALESCE(contest_mode, 'Weekly Mileage'), weekly_goal, goal_race_name, goal_race_date "
     "FROM users WHERE username = ?",
     (username,),
 )
-user_profile = cur.fetchone() or ("", "", "", "", "", "", "", "", "", "", "", "", "", "", "Weekly Mileage", 25.0, "", "")
+user_profile = cur.fetchone() or ("", "", "", "", "", "", "", "", "", "", "", "", "", "", "[]", "Weekly Mileage", 25.0, "", "")
 (
     user_team,
     pr_100,
@@ -1979,6 +2296,7 @@ user_profile = cur.fetchone() or ("", "", "", "", "", "", "", "", "", "", "", ""
     pr_custom_event,
     pr_custom_time,
     user_rival,
+    rivals_list_raw,
     contest_mode,
     weekly_goal,
     goal_race_name,
@@ -1987,6 +2305,14 @@ user_profile = cur.fetchone() or ("", "", "", "", "", "", "", "", "", "", "", ""
 weekly_goal = float(weekly_goal) if weekly_goal else 25.0
 if contest_mode not in CONTEST_MODES:
     contest_mode = "Weekly Mileage"
+
+try:
+    rivals_roster = [r for r in json.loads(rivals_list_raw or "[]") if r and r != username]
+except Exception:
+    rivals_roster = []
+if user_rival and user_rival not in rivals_roster and user_rival != username:
+    rivals_roster.insert(0, user_rival)
+rivals_roster = rivals_roster[:3]
 
 my_all_prs = {
     "100m": pr_100 or "",
@@ -2003,7 +2329,7 @@ my_all_prs = {
 }
 
 cur.execute(
-    "SELECT id, run_date, miles, minutes, notes, shoe, start_lat, start_lon, end_lat, end_lon, rpe, soreness, elev_gain_ft, surface "
+    "SELECT id, run_date, miles, minutes, notes, shoe, start_lat, start_lon, end_lat, end_lon, rpe, soreness, elev_gain_ft, surface, COALESCE(route_coords, '') "
     "FROM runs WHERE username = ? ORDER BY run_date DESC, id DESC",
     (username,),
 )
@@ -2011,6 +2337,12 @@ my_runs = cur.fetchall()
 
 cur.execute("SELECT id, shoe_name, initial_miles FROM shoes WHERE username = ?", (username,))
 my_shoes = cur.fetchall()
+
+cur.execute("SELECT following FROM follows WHERE follower = ?", (username,))
+following_set = {r[0] for r in cur.fetchall()}
+
+cur.execute("SELECT follower FROM follows WHERE following = ?", (username,))
+followers_set = {r[0] for r in cur.fetchall()}
 
 streak_days = calculate_streak([r[1] for r in my_runs])
 total_miles = round(sum(float(r[2]) for r in my_runs), 1)
@@ -2026,6 +2358,23 @@ my_active_days_wk = len({parse_run_date_safe(r[1]) for r in my_runs if parse_run
 my_best_pts_wk = compute_best_weekly_effort_points([(r[1], r[2], r[3]) for r in my_runs], week_start)
 last_7d_miles, chronic_wk_avg, acwr_ratio = compute_acwr(my_runs, today_dt)
 
+# Multi-Rival Active Switcher
+active_rival = user_rival
+if len(rivals_roster) > 1:
+    sw_c1, sw_c2 = st.columns([2.2, 2.8])
+    with sw_c1:
+        active_rival = st.selectbox(
+            "Active Rival (Roster)",
+            rivals_roster,
+            index=rivals_roster.index(user_rival) if user_rival in rivals_roster else 0,
+            key="dash_rival_switcher",
+        )
+        if active_rival != user_rival:
+            cur.execute("UPDATE users SET rival = ? WHERE username = ?", (active_rival, username))
+            conn.commit()
+            safe_sync(conn)
+            st.rerun()
+
 rival_week_miles = 0.0
 rival_active_days_wk = 0
 rival_best_pts_wk = 0.0
@@ -2035,11 +2384,11 @@ rival_team_display = ""
 riv_runs_all = []
 rival_ghost_options = {}
 
-if user_rival:
+if active_rival:
     cur.execute(
         "SELECT team, pr_100, pr_200, pr_400, pr_800, pr_1200, pr_1600, pr_3mi, pr_5k, pr_half, pr_marathon "
         "FROM users WHERE username = ?",
-        (user_rival,),
+        (active_rival,),
     )
     rt_row = cur.fetchone()
     if rt_row:
@@ -2060,9 +2409,9 @@ if user_rival:
             sec_val = parse_time_to_seconds(mark_val)
             if sec_val and sec_val > 0:
                 lap_400 = (sec_val / dist_m) * 400.0
-                rival_ghost_options[f"{user_rival} {ev_label} ({mark_val} → {lap_400:.1f}s/400m)"] = lap_400
+                rival_ghost_options[f"{active_rival} {ev_label} ({mark_val} → {lap_400:.1f}s/400m)"] = lap_400
 
-    cur.execute("SELECT run_date, miles, minutes FROM runs WHERE username = ?", (user_rival,))
+    cur.execute("SELECT run_date, miles, minutes FROM runs WHERE username = ?", (active_rival,))
     riv_runs_all = cur.fetchall()
     rival_total_miles = round(sum(float(x[1]) for x in riv_runs_all), 1)
     rival_streak = calculate_streak([x[0] for x in riv_runs_all])
@@ -2099,7 +2448,11 @@ if user_team:
 top_l, top_r = st.columns([4, 1])
 with top_l:
     crown_badge = " • Team Leader" if has_weekly_crown else ""
-    st.markdown(f"### **{username}** {f'({user_team})' if user_team else ''}{crown_badge}")
+    st.markdown(
+        f"### **{username}** {f'({user_team})' if user_team else ''}{crown_badge}  "
+        f"<span style='font-size:0.85rem; color:#94a3b8;'>• {len(followers_set)} Followers • {len(following_set)} Following</span>",
+        unsafe_allow_html=True,
+    )
     if earned_badges:
         st.caption("Badges: " + " • ".join(earned_badges))
 with top_r:
@@ -2108,7 +2461,7 @@ with top_r:
         st.session_state["clear_remember_token"] = True
         st.rerun()
 
-if user_rival:
+if active_rival:
     cross_tag = f" ({rival_team_display})" if rival_team_display else ""
     w_cnt, l_cnt, t_cnt = compute_rivalry_series_record(my_runs, riv_runs_all, today_dt)
 
@@ -2145,7 +2498,7 @@ if user_rival:
         f"""
         <div class="white-card" style="background-color: #FFFFFF; border: 1px solid #000000; border-radius: 8px; padding: 0.75rem 1rem; margin: 0.4rem 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
             <span style="font-weight: 700; font-size: 1rem;">
-                [{contest_mode}] You ({my_val_disp}) vs. {user_rival}{cross_tag} ({riv_val_disp})
+                [{contest_mode}] You ({my_val_disp}) vs. {active_rival}{cross_tag} ({riv_val_disp})
             </span>
             <span style="font-size: 0.9rem;">
                 {status_txt} • Series: {w_cnt}W-{l_cnt}L-{t_cnt}T
@@ -2156,16 +2509,15 @@ if user_rival:
     )
     st.progress(my_share)
 
-    # Monday-Wednesday Last Week Rivalry Recap Banner + Share Card
     my_last_wk, riv_last_wk = compute_last_week_recap(my_runs, riv_runs_all, today_dt)
     if today_dt.weekday() <= 2 and (my_last_wk > 0 or riv_last_wk > 0):
         recap_gap = round(abs(my_last_wk - riv_last_wk), 1)
         if my_last_wk > riv_last_wk:
-            recap_headline = f"Last Week Winner: You beat {user_rival} ({my_last_wk} mi vs. {riv_last_wk} mi, +{recap_gap} mi)!"
+            recap_headline = f"Last Week Winner: You beat {active_rival} ({my_last_wk} mi vs. {riv_last_wk} mi, +{recap_gap} mi)!"
         elif riv_last_wk > my_last_wk:
-            recap_headline = f"Last Week Recap: {user_rival} edged you ({riv_last_wk} mi vs. {my_last_wk} mi, -{recap_gap} mi)."
+            recap_headline = f"Last Week Recap: {active_rival} edged you ({riv_last_wk} mi vs. {my_last_wk} mi, -{recap_gap} mi)."
         else:
-            recap_headline = f"Last Week Recap: Dead tie with {user_rival} at {my_last_wk} mi each!"
+            recap_headline = f"Last Week Recap: Dead tie with {active_rival} at {my_last_wk} mi each!"
 
         rc_left, rc_right = st.columns([3.5, 1.2])
         with rc_left:
@@ -2173,10 +2525,10 @@ if user_rival:
         with rc_right:
             recap_png = generate_story_card_png(
                 "WEEKLY RIVALRY RECAP",
-                f"{username} vs. {user_rival}",
+                f"{username} vs. {active_rival}",
                 [
                     (username, f"{my_last_wk} miles"),
-                    (user_rival, f"{riv_last_wk} miles"),
+                    (active_rival, f"{riv_last_wk} miles"),
                     ("Series Record", f"{w_cnt}W - {l_cnt}L - {t_cnt}T"),
                 ],
             )
@@ -2184,20 +2536,20 @@ if user_rival:
                 st.download_button(
                     label="Share Recap PNG",
                     data=recap_png,
-                    file_name=f"rivalry_recap_{username}_vs_{user_rival}.png",
+                    file_name=f"rivalry_recap_{username}_vs_{active_rival}.png",
                     mime="image/png",
                     use_container_width=True,
                 )
 
     cur.execute(
         "SELECT message FROM nudges WHERE sender = ? AND receiver = ? ORDER BY id DESC LIMIT 1",
-        (user_rival, username),
+        (active_rival, username),
     )
     latest_taunt_row = cur.fetchone()
     if latest_taunt_row:
-        st.warning(f"**From {user_rival}:** _{latest_taunt_row[0]}_")
+        st.warning(f"**From {active_rival}:** _{latest_taunt_row[0]}_")
 else:
-    st.info("No rival locked in yet. Open the **Rivals** tab to pick one.")
+    st.info("No rival locked in yet. Open the **Rivals** tab to pick up to 3 rivals.")
 
 if acwr_ratio > 1.5 and last_7d_miles >= 15.0:
     st.warning(
@@ -2223,7 +2575,7 @@ k1, k2, k3, k4 = st.columns(4)
 k1.metric("Streak", f"{streak_days}d")
 k2.metric("This Week", f"{week_miles} / {weekly_goal:.0f} mi")
 k3.metric("Total Miles", f"{total_miles} mi")
-k4.metric("Rival", user_rival if user_rival else "None")
+k4.metric("Rival", active_rival if active_rival else "None")
 
 prog_pct = min(week_miles / max(weekly_goal, 1.0), 1.0)
 st.progress(prog_pct, text=f"Weekly Goal: {int(prog_pct * 100)}%")
@@ -2234,7 +2586,7 @@ st.progress(prog_pct, text=f"Weekly Goal: {int(prog_pct * 100)}%")
 tab_rival, tab_log, tab_feed, tab_board, tab_converter, tab_gear, tab_calc = st.tabs([
     "Rivals",
     "Log Run",
-    "Feed & Chat",
+    "Feed & Social",
     "Standings",
     "Converter",
     "PRs & Gear",
@@ -2242,7 +2594,7 @@ tab_rival, tab_log, tab_feed, tab_board, tab_converter, tab_gear, tab_calc = st.
 ])
 
 # ---------------------------------------------------------
-# Tab 1: Choose or Auto-Match Rival, Contest Mode & H2H Ledger
+# Tab 1: Multi-Rival Roster (Up to 3), Contest Mode & H2H Ledger
 # ---------------------------------------------------------
 with tab_rival:
     st.subheader("Weekly Contest Format")
@@ -2264,8 +2616,35 @@ with tab_rival:
             st.success(f"Set to {selected_contest_mode}!")
             st.rerun()
 
+    if rivals_roster:
+        st.markdown("**Your Rivalry Roster (Up to 3 Rivals)**")
+        rc_cols = st.columns(len(rivals_roster))
+        for idx, r_item in enumerate(rivals_roster):
+            with rc_cols[idx]:
+                with st.container(border=True):
+                    is_primary = r_item == active_rival
+                    st.markdown(f"**{r_item}** {'(Active)' if is_primary else ''}")
+                    b_a, b_b = st.columns(2)
+                    with b_a:
+                        if not is_primary and st.button("Focus", key=f"focus_riv_{idx}", use_container_width=True):
+                            cur.execute("UPDATE users SET rival = ? WHERE username = ?", (r_item, username))
+                            conn.commit()
+                            safe_sync(conn)
+                            st.rerun()
+                    with b_b:
+                        if st.button("Remove", key=f"rem_riv_{idx}", use_container_width=True):
+                            updated_roster = [x for x in rivals_roster if x != r_item]
+                            new_primary = updated_roster[0] if updated_roster else ""
+                            cur.execute(
+                                "UPDATE users SET rival = ?, rivals_list = ? WHERE username = ?",
+                                (new_primary, json.dumps(updated_roster), username),
+                            )
+                            conn.commit()
+                            safe_sync(conn)
+                            st.rerun()
+
     st.divider()
-    st.subheader("Find or Switch Rival")
+    st.subheader("Find or Add Rival")
     logged_match_mode = st.radio(
         "Mode",
         ["Match by PR", "Search Name / School"],
@@ -2349,10 +2728,10 @@ with tab_rival:
 
     if "suggested_rival" in st.session_state:
         sug = st.session_state["suggested_rival"]
-        st.info(f"**Ready to lock in:** **{sug['username']}** ({sug['school']}) — Click **Lock In Rival** below.")
+        st.info(f"**Ready to add:** **{sug['username']}** ({sug['school']}) — Click **Add to Rivalry Roster** below.")
 
     if all_other_rows:
-        search_col, pick_col, lock_col = st.columns([1.2, 2.2, 1])
+        search_col, pick_col, lock_col = st.columns([1.2, 2.0, 1.2])
         with search_col:
             rival_filter_txt = st.text_input("Filter", placeholder="Name or school", key="rival_filter_input")
 
@@ -2371,7 +2750,7 @@ with tab_rival:
         if "rival_selectbox" in st.session_state and st.session_state["rival_selectbox"] not in option_labels:
             del st.session_state["rival_selectbox"]
 
-        default_idx = option_usernames.index(user_rival) if user_rival in option_usernames else 0
+        default_idx = option_usernames.index(active_rival) if active_rival in option_usernames else 0
 
         with pick_col:
             chosen_label = st.selectbox("Select Athlete", option_labels, index=default_idx, key="rival_selectbox")
@@ -2380,13 +2759,18 @@ with tab_rival:
         with lock_col:
             st.write("")
             st.write("")
-            if st.button("Lock In Rival", type="primary", use_container_width=True):
-                cur.execute("UPDATE users SET rival = ? WHERE username = ?", (chosen_rival, username))
+            if st.button("Add to Rivalry Roster", type="primary", use_container_width=True):
+                updated_roster = [chosen_rival] + [x for x in rivals_roster if x != chosen_rival]
+                updated_roster = updated_roster[:3]
+                cur.execute(
+                    "UPDATE users SET rival = ?, rivals_list = ? WHERE username = ?",
+                    (chosen_rival, json.dumps(updated_roster), username),
+                )
                 conn.commit()
                 safe_sync(conn)
                 if "suggested_rival" in st.session_state:
                     del st.session_state["suggested_rival"]
-                st.success(f"Locked in {chosen_rival}!")
+                st.success(f"Added {chosen_rival} to your Rivalry Roster!")
                 st.rerun()
 
         cur.execute(
@@ -2504,31 +2888,9 @@ with tab_rival:
         for sender, msg, ts in incoming_nudges:
             st.write(f"**{sender}** ({ts}): _{msg}_")
 
-    with st.expander("Active Rivalry Ledger", expanded=False):
-        cur.execute("SELECT username, rival, team FROM users WHERE rival != ''")
-        rival_pairs = cur.fetchall()
-        hof_rows = []
-        seen_pairs = set()
-        for u1, u2, tm1 in rival_pairs:
-            pair_key = tuple(sorted([u1, u2]))
-            if pair_key in seen_pairs:
-                continue
-            seen_pairs.add(pair_key)
-
-            cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (u1,))
-            w1 = round(sum(float(x[1]) for x in cur.fetchall() if parse_run_date_safe(x[0]) >= week_start), 1)
-            cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (u2,))
-            w2 = round(sum(float(x[1]) for x in cur.fetchall() if parse_run_date_safe(x[0]) >= week_start), 1)
-
-            hof_rows.append({"Matchup": f"{u1} vs. {u2}", "Weekly Score": f"{w1} – {w2} mi", "Gap": f"{round(abs(w1 - w2), 1)} mi"})
-        if hof_rows:
-            st.dataframe(pd.DataFrame(hof_rows), use_container_width=True, hide_index=True)
-        else:
-            st.caption("No active rivalries yet.")
-
 
 # ---------------------------------------------------------
-# Tab 2: Log Run, Team WOD 1-Tap Fill, Presets, Photo & GPX
+# Tab 2: Log Run (Map Route, Strava Bulk Import, WOD, GPX, Photo)
 # ---------------------------------------------------------
 with tab_log:
     if "active_workout_preset" not in st.session_state:
@@ -2570,8 +2932,91 @@ with tab_log:
     default_rpe = active_fill["rpe"] if active_fill else 5
     default_elev = 0.0
     gpx_coords = (None, None, None, None)
+    default_route_coords_json = ""
 
-    with st.expander("Import GPS Watch File (.GPX) or Webhook", expanded=False):
+    # 1. Interactive Click-to-Draw Map Route Logger
+    with st.expander("Map Where You Ran (Interactive Route Builder)", expanded=False):
+        st.caption("Tap along the roads or trails where you ran, click **Copy Route**, and paste the route code below.")
+        last_lat, last_lon = 33.042, -116.868
+        for r_item in my_runs:
+            if r_item[6] is not None and r_item[7] is not None:
+                last_lat, last_lon = float(r_item[6]), float(r_item[7])
+                break
+        render_interactive_route_mapper(center_lat=last_lat, center_lon=last_lon)
+        pasted_map_json = st.text_input(
+            "Paste Map Route Code (auto-fills distance & saves map)",
+            placeholder='{"miles": 4.25, "coords": [[33.04, -116.86], ...]}',
+            key="pasted_map_route_code",
+        )
+        if pasted_map_json.strip():
+            try:
+                parsed_map = json.loads(pasted_map_json.strip())
+                pts_list = parsed_map.get("coords", [])
+                map_mi = float(parsed_map.get("miles", 0.0))
+                if len(pts_list) >= 2 and map_mi > 0:
+                    default_miles = map_mi
+                    default_minutes = round(map_mi * 7.5, 1)
+                    gpx_coords = (pts_list[0][0], pts_list[0][1], pts_list[-1][0], pts_list[-1][1])
+                    default_route_coords_json = json.dumps(pts_list)
+                    st.success(f"Map Route Loaded: {map_mi:.2f} mi ({len(pts_list)} waypoints)")
+            except Exception:
+                st.warning("Invalid route code—tap at least 2 points on the map and click Copy Route.")
+
+    # 2. Full Strava Archive (.ZIP / activities.csv) Bulk Importer
+    with st.expander("Import All Strava Data (.ZIP Archive or activities.csv)", expanded=False):
+        st.caption(
+            "Upload your full **Strava Export .ZIP** (from Strava → Settings → My Account → Download Your Archive) "
+            "or your **activities.csv** file to import your entire running history at once."
+        )
+        strava_file = st.file_uploader("Upload Strava .ZIP or activities.csv", type=["zip", "csv"], key="strava_bulk_uploader")
+        if strava_file is not None:
+            if st.button("Import All Strava Runs", type="primary", use_container_width=True):
+                with st.spinner("Parsing your Strava archive..."):
+                    strava_runs = parse_strava_bulk_export(strava_file)
+                if not strava_runs:
+                    st.warning("No running activities found in that file.")
+                else:
+                    existing_sigs = {
+                        (str(r[1])[:10], round(float(r[2]), 1), round(float(r[3]), 0))
+                        for r in my_runs
+                    }
+                    imported_cnt = 0
+                    skipped_cnt = 0
+                    for sr in strava_runs:
+                        sig = (sr["run_date"][:10], round(sr["miles"], 1), round(sr["minutes"], 0))
+                        if sig in existing_sigs:
+                            skipped_cnt += 1
+                            continue
+                        existing_sigs.add(sig)
+                        cur.execute(
+                            "INSERT INTO runs (username, run_date, miles, minutes, notes, shoe, start_lat, start_lon, end_lat, end_lon, route_coords, rpe, soreness, elev_gain_ft, surface, is_public) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                            (
+                                username,
+                                sr["run_date"],
+                                sr["miles"],
+                                sr["minutes"],
+                                sr["notes"],
+                                sr["shoe"],
+                                sr["start_lat"],
+                                sr["start_lon"],
+                                sr["end_lat"],
+                                sr["end_lon"],
+                                sr["route_coords"],
+                                5,
+                                "Normal",
+                                sr["elev_gain_ft"],
+                                "Road",
+                            ),
+                        )
+                        imported_cnt += 1
+                    conn.commit()
+                    safe_sync(conn)
+                    st.success(f"Imported {imported_cnt} Strava runs! ({skipped_cnt} duplicates skipped)")
+                    st.rerun()
+
+    # 3. Single .GPX File or Watch Webhook
+    with st.expander("Import Single GPS Watch File (.GPX) or Webhook", expanded=False):
         gpx_file = st.file_uploader("Upload .GPX file (Garmin, Apple Watch, Coros, Strava)", type=["gpx"], key="gpx_uploader")
         if gpx_file is not None:
             parsed = parse_gpx_file(gpx_file)
@@ -2582,6 +3027,7 @@ with tab_log:
                 default_elev = parsed["elev_gain_ft"]
                 default_notes = f"{parsed['title']}"
                 gpx_coords = (parsed["start_lat"], parsed["start_lon"], parsed["end_lat"], parsed["end_lon"])
+                default_route_coords_json = json.dumps(parsed["route_coords"])
 
                 st.success(f"Loaded {parsed['miles']} mi in {parsed['minutes']} min ({parsed['date']})")
                 if parsed["elev_gain_ft"] > 0 and parsed["gap_pace"]:
@@ -2660,20 +3106,24 @@ with tab_log:
                     raw_bytes = out_buf.getvalue()
                 photo_encoded = base64.b64encode(raw_bytes).decode("utf-8")
 
+            pr_banner = check_and_record_automatic_pr(conn, cur, username, float(miles), float(minutes), str(run_date), my_all_prs)
+            final_notes = f"[{pr_banner}] {notes.strip()}".strip() if pr_banner else notes.strip()
+
             cur.execute(
-                "INSERT INTO runs (username, run_date, miles, minutes, notes, shoe, start_lat, start_lon, end_lat, end_lon, rpe, soreness, elev_gain_ft, surface, photo_b64, is_public) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO runs (username, run_date, miles, minutes, notes, shoe, start_lat, start_lon, end_lat, end_lon, route_coords, rpe, soreness, elev_gain_ft, surface, photo_b64, is_public) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     username,
                     str(run_date),
                     float(miles),
                     float(minutes),
-                    notes.strip(),
+                    final_notes,
                     shoe_val,
                     gpx_coords[0],
                     gpx_coords[1],
                     gpx_coords[2],
                     gpx_coords[3],
+                    default_route_coords_json,
                     int(rpe_val),
                     soreness_val,
                     float(default_elev),
@@ -2686,14 +3136,18 @@ with tab_log:
             safe_sync(conn)
             st.session_state["active_workout_preset"] = None
             st.session_state["active_wod_prefill"] = None
-            st.success(f"Saved {miles} mi!")
+            if pr_banner:
+                st.balloons()
+                st.success(f"Saved {miles} mi — {pr_banner}")
+            else:
+                st.success(f"Saved {miles} mi!")
             st.rerun()
 
     if my_runs:
         with st.expander("Training Log History & CSV Export", expanded=False):
             df_runs = pd.DataFrame(
                 my_runs,
-                columns=["ID", "Date", "Miles", "Minutes", "Notes", "Shoe", "s_lat", "s_lon", "e_lat", "e_lon", "RPE", "Feel", "Elev (ft)", "Surface"],
+                columns=["ID", "Date", "Miles", "Minutes", "Notes", "Shoe", "s_lat", "s_lon", "e_lat", "e_lon", "RPE", "Feel", "Elev (ft)", "Surface", "route_coords"],
             )
             df_runs["Surface"] = df_runs["Surface"].fillna("Road")
             df_runs["Pace"] = df_runs.apply(lambda r: f"{format_seconds_to_pace((r['Minutes'] * 60.0) / max(r['Miles'], 0.01))}/mi", axis=1)
@@ -2722,12 +3176,54 @@ with tab_log:
 
 
 # ---------------------------------------------------------
-# Tab 3: Activity Feed (With Comments), Team WOD & Team Chat
+# Tab 3: Activity Feed (Follows, Maps, Comments) & Team Chat
 # ---------------------------------------------------------
 with tab_feed:
-    feed_view = st.radio("View", ["Activity Feed", "Team Chat"], horizontal=True)
+    feed_view = st.radio("View", ["Activity Feed", "Find & Follow Runners", "Team Chat"], horizontal=True)
 
-    if feed_view == "Team Chat":
+    if feed_view == "Find & Follow Runners":
+        st.subheader("Runners Directory & Mutual Follows")
+        f_search = st.text_input("Search by username or school", placeholder="Type a name or school...", key="follow_dir_search")
+        cur.execute(
+            "SELECT username, team, pr_1600, pr_5k FROM users WHERE username != ? AND COALESCE(is_ai_rival, 0) = 0 ORDER BY username ASC",
+            (username,),
+        )
+        all_athletes = cur.fetchall()
+        shown_athletes = [
+            a for a in all_athletes
+            if not f_search.strip()
+            or f_search.strip().lower() in a[0].lower()
+            or f_search.strip().lower() in (a[1] or "").lower()
+        ]
+        for ath_u, ath_team, ath_16, ath_5k in shown_athletes[:30]:
+            is_following = ath_u in following_set
+            follows_me = ath_u in followers_set
+            rel_badge = "Mutual" if (is_following and follows_me) else ("Follows you" if follows_me else "")
+            with st.container(border=True):
+                ac1, ac2 = st.columns([3.5, 1.3])
+                with ac1:
+                    st.markdown(f"**{ath_u}** {f'({ath_team})' if ath_team else ''} {f'`{rel_badge}`' if rel_badge else ''}")
+                    prs_summary = " • ".join([x for x in [f"1600m: {ath_16}" if ath_16 else "", f"5K: {ath_5k}" if ath_5k else ""] if x])
+                    st.caption(prs_summary or "Running Rivals Athlete")
+                with ac2:
+                    if is_following:
+                        if st.button("Following ✓", key=f"unfollow_dir_{ath_u}", use_container_width=True):
+                            cur.execute("DELETE FROM follows WHERE follower = ? AND following = ?", (username, ath_u))
+                            conn.commit()
+                            safe_sync(conn)
+                            st.rerun()
+                    else:
+                        btn_lbl = "Follow Back" if follows_me else "Follow"
+                        if st.button(btn_lbl, type="primary", key=f"follow_dir_{ath_u}", use_container_width=True):
+                            cur.execute(
+                                "INSERT OR IGNORE INTO follows (follower, following, created_at) VALUES (?, ?, ?)",
+                                (username, ath_u, get_local_now().strftime("%Y-%m-%d")),
+                            )
+                            conn.commit()
+                            safe_sync(conn)
+                            st.rerun()
+
+    elif feed_view == "Team Chat":
         if not user_team:
             st.info("Set your **Team or School** in the **PRs & Gear** tab to unlock your team's conversation thread and Workout of the Day.")
         else:
@@ -2796,20 +3292,31 @@ with tab_feed:
                 st.caption(f"No messages in {user_team} yet. Start the conversation above!")
 
     else:
-        feed_scope = st.radio("Show", ["All Runners", "My Team"], horizontal=True, key="feed_scope_radio")
+        feed_scope = st.radio("Show", ["All Runners", "Following", "My Team"], horizontal=True, key="feed_scope_radio")
 
         if feed_scope == "My Team" and user_team:
             cur.execute("""
-                SELECT r.id, r.username, u.team, r.run_date, r.miles, r.minutes, r.notes, r.rpe, r.surface, COALESCE(r.photo_b64, '')
+                SELECT r.id, r.username, u.team, r.run_date, r.miles, r.minutes, r.notes, r.rpe, r.surface, COALESCE(r.photo_b64, ''), COALESCE(r.route_coords, '')
                 FROM runs r
                 JOIN users u ON r.username = u.username
                 WHERE u.team = ? AND COALESCE(r.is_public, 1) = 1
                 ORDER BY r.run_date DESC, r.id DESC
                 LIMIT 25
             """, (user_team,))
+        elif feed_scope == "Following":
+            target_authors = list(following_set | {username})
+            placeholders = ",".join("?" for _ in target_authors)
+            cur.execute(f"""
+                SELECT r.id, r.username, u.team, r.run_date, r.miles, r.minutes, r.notes, r.rpe, r.surface, COALESCE(r.photo_b64, ''), COALESCE(r.route_coords, '')
+                FROM runs r
+                JOIN users u ON r.username = u.username
+                WHERE r.username IN ({placeholders}) AND COALESCE(r.is_public, 1) = 1
+                ORDER BY r.run_date DESC, r.id DESC
+                LIMIT 25
+            """, tuple(target_authors))
         else:
             cur.execute("""
-                SELECT r.id, r.username, u.team, r.run_date, r.miles, r.minutes, r.notes, r.rpe, r.surface, COALESCE(r.photo_b64, '')
+                SELECT r.id, r.username, u.team, r.run_date, r.miles, r.minutes, r.notes, r.rpe, r.surface, COALESCE(r.photo_b64, ''), COALESCE(r.route_coords, '')
                 FROM runs r
                 JOIN users u ON r.username = u.username
                 WHERE COALESCE(r.is_public, 1) = 1
@@ -2819,7 +3326,7 @@ with tab_feed:
         recent_feed = cur.fetchall()
 
         if recent_feed:
-            for r_id, r_user, r_team, r_dt, r_mi, r_min, r_note, r_rpe, r_surf, r_photo in recent_feed:
+            for r_id, r_user, r_team, r_dt, r_mi, r_min, r_note, r_rpe, r_surf, r_photo, r_route_json in recent_feed:
                 cur.execute("SELECT COUNT(*) FROM kudos WHERE run_id = ?", (r_id,))
                 k_count = cur.fetchone()[0]
                 cur.execute(
@@ -2830,12 +3337,30 @@ with tab_feed:
                 pace_str = format_seconds_to_pace((float(r_min) * 60.0) / max(float(r_mi), 0.01))
 
                 with st.container(border=True):
-                    fc1, fc2 = st.columns([4.2, 1])
+                    fc1, fc2, fc3 = st.columns([3.4, 1.1, 1.1])
                     with fc1:
                         crew_tag = f" ({r_team})" if r_team else ""
                         st.markdown(f"**{r_user}**{crew_tag} • `{r_dt}`")
                         st.caption(f"{r_mi} mi in {r_min} min ({pace_str}/mi) • {r_surf or 'Road'} • RPE {r_rpe or 5}/10")
                     with fc2:
+                        if r_user != username:
+                            if r_user in following_set:
+                                if st.button("Following", key=f"f_unfol_{r_id}_{r_user}", use_container_width=True):
+                                    cur.execute("DELETE FROM follows WHERE follower = ? AND following = ?", (username, r_user))
+                                    conn.commit()
+                                    safe_sync(conn)
+                                    st.rerun()
+                            else:
+                                f_lbl = "Follow Back" if r_user in followers_set else "Follow"
+                                if st.button(f_lbl, key=f"f_fol_{r_id}_{r_user}", use_container_width=True):
+                                    cur.execute(
+                                        "INSERT OR IGNORE INTO follows (follower, following, created_at) VALUES (?, ?, ?)",
+                                        (username, r_user, get_local_now().strftime("%Y-%m-%d")),
+                                    )
+                                    conn.commit()
+                                    safe_sync(conn)
+                                    st.rerun()
+                    with fc3:
                         if st.button(f"Kudos ({k_count})", key=f"kudos_{r_id}", use_container_width=True):
                             try:
                                 cur.execute("INSERT INTO kudos (run_id, giver) VALUES (?, ?)", (r_id, username))
@@ -2847,6 +3372,13 @@ with tab_feed:
 
                     if r_note:
                         st.write(r_note)
+                    if r_route_json:
+                        try:
+                            pts_arr = json.loads(r_route_json)
+                            if len(pts_arr) >= 2:
+                                st.map(pd.DataFrame(pts_arr, columns=["lat", "lon"]), zoom=13)
+                        except Exception:
+                            pass
                     if r_photo:
                         st.image(base64.b64decode(r_photo), use_container_width=True)
 
@@ -2917,10 +3449,14 @@ with tab_board:
                     st.rerun()
 
     st.subheader("Leaderboard")
-    crew_filter = st.radio("Filter", ["All Runners", "My Team"], horizontal=True)
+    crew_filter = st.radio("Filter", ["All Runners", "Following", "My Team"], horizontal=True)
 
     if crew_filter == "My Team" and user_team:
         cur.execute("SELECT username, team FROM users WHERE team = ?", (user_team,))
+    elif crew_filter == "Following":
+        target_f = list(following_set | {username})
+        placeholders = ",".join("?" for _ in target_f)
+        cur.execute(f"SELECT username, team FROM users WHERE username IN ({placeholders})", tuple(target_f))
     else:
         cur.execute("SELECT username, team FROM users WHERE COALESCE(is_ai_rival, 0) = 0")
     all_users = cur.fetchall()
@@ -3069,7 +3605,7 @@ with tab_converter:
             time_a_str = st.text_input("Mark A", value=my_all_prs.get(ev_a) or DEFAULT_EVENT_MARKS.get(ev_a, "4:55"), key="t_a")
 
         with ec2:
-            rival_label_box = user_rival if user_rival else "Rival"
+            rival_label_box = active_rival if active_rival else "Rival"
             st.markdown(f"**{rival_label_box}**")
             ev_b = st.selectbox("Event B", STANDARD_EVENTS, index=0, key="ev_b")
             custom_m_b = st.number_input("Meters B", 50.0, 100000.0, 3000.0, 100.0, key="cm_b") if ev_b == "Custom" else 3000.0
@@ -3090,7 +3626,7 @@ with tab_converter:
 
 
 # ---------------------------------------------------------
-# Tab 6: Profile, All 11 PRs, NCAA Standards & Shoes
+# Tab 6: Profile, All 11 PRs, PR Progression Chart, NCAA & Shoes
 # ---------------------------------------------------------
 with tab_gear:
     st.subheader("Profile & Personal Records")
@@ -3131,6 +3667,27 @@ with tab_gear:
             pcust_tm = st.text_input("Custom PR", value=pr_custom_time, placeholder="e.g., 10:05")
 
         if st.form_submit_button("Save Profile & PRs", type="primary", use_container_width=True):
+            updated_map = {
+                "100m": p100.strip(),
+                "200m": p200.strip(),
+                "400m": p400.strip(),
+                "800m": p800.strip(),
+                "1200m": p1200.strip(),
+                "1600m": p16.strip(),
+                "3 Mile": p3mi.strip(),
+                "5K": p5k.strip(),
+                "Half Marathon": phalf.strip(),
+                "Marathon": pmar.strip(),
+            }
+            for ev_k, new_m in updated_map.items():
+                if new_m and new_m != my_all_prs.get(ev_k, ""):
+                    sec_v = parse_time_to_seconds(new_m)
+                    if sec_v:
+                        cur.execute(
+                            "INSERT INTO pr_history (username, event_name, mark_str, seconds, recorded_date) VALUES (?, ?, ?, ?, ?)",
+                            (username, ev_k, new_m, float(sec_v), str(today_dt)),
+                        )
+
             cur.execute(
                 "UPDATE users SET team = ?, weekly_goal = ?, goal_race_name = ?, goal_race_date = ?, "
                 "pr_100 = ?, pr_200 = ?, pr_400 = ?, pr_800 = ?, pr_1200 = ?, "
@@ -3160,6 +3717,20 @@ with tab_gear:
             safe_sync(conn)
             st.success("Profile saved!")
             st.rerun()
+
+    cur.execute(
+        "SELECT event_name, mark_str, seconds, recorded_date FROM pr_history WHERE username = ? ORDER BY recorded_date ASC, id ASC",
+        (username,),
+    )
+    pr_hist_rows = cur.fetchall()
+    if pr_hist_rows:
+        with st.expander("PR Progression History & Chart", expanded=False):
+            df_pr_hist = pd.DataFrame(pr_hist_rows, columns=["Event", "Mark", "Seconds", "Date"])
+            ev_choices = sorted(df_pr_hist["Event"].unique().tolist())
+            sel_prog_ev = st.selectbox("Select Event", ev_choices, key="pr_prog_ev_sel")
+            sub_pr = df_pr_hist[df_pr_hist["Event"] == sel_prog_ev]
+            st.line_chart(sub_pr.set_index("Date")["Seconds"])
+            st.dataframe(sub_pr[["Date", "Event", "Mark"]], use_container_width=True, hide_index=True)
 
     with st.expander("NCAA Recruiting Standards (D1 / D2 / D3 / NAIA)", expanded=False):
         rec_gender = st.radio("Division", ["Boys / Men", "Girls / Women"], horizontal=True)
