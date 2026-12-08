@@ -172,6 +172,13 @@ VERIFIED_SECTION_ROSTER = [
 ]
 
 
+def _safe_commit(conn):
+    try:
+        conn.commit()
+    except Exception:
+        pass
+
+
 def resolve_section_from_city(city: str) -> str:
     c = (city or "").strip().lower()
     if not c:
@@ -367,7 +374,7 @@ def auto_sync_athlete_prs(
 
     if not fetched.get("found"):
         cur.execute("UPDATE users SET last_pr_sync = ? WHERE username = ?", (now_iso, u_clean))
-        conn.commit()
+        _safe_commit(conn)
         return {}
 
     prs_dict = fetched["prs"]
@@ -386,7 +393,7 @@ def auto_sync_athlete_prs(
 
     params.append(u_clean)
     cur.execute(f"UPDATE users SET {', '.join(set_clauses)} WHERE username = ?", tuple(params))
-    conn.commit()
+    _safe_commit(conn)
     return prs_dict
 
 
@@ -614,6 +621,6 @@ def persist_real_athletic_net_rival(conn, cur, rival_dict: dict[str, Any], hash_
             f"INSERT INTO users (username, password_hash, team, {db_col}, is_ai_rival) VALUES (?, ?, ?, ?, 0)",
             (u_name, placeholder_pw, school, mark),
         )
-    conn.commit()
+    _safe_commit(conn)
     auto_sync_athlete_prs(conn, cur, u_name, school_hint=school, force=False, respect_manual_lock=True)
     sync_fn(conn)
