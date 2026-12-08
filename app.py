@@ -96,7 +96,7 @@ st.set_page_config(
 )
 
 # ---------------------------------------------------------
-# Standardized 11-Event Catalog & Workout Presets
+# Standardized 11-Event Catalog, Presets & Contest Modes
 # ---------------------------------------------------------
 STANDARD_EVENTS = [
     "100m",
@@ -125,6 +125,8 @@ DEFAULT_EVENT_MARKS = {
     "Marathon": "2:58:00",
     "Custom": "9:45",
 }
+
+CONTEST_MODES = ["Weekly Mileage", "Active Days", "Best Effort Points"]
 
 WORKOUT_PRESETS = {
     "Easy": {
@@ -181,7 +183,7 @@ def inject_seo_metadata():
         "description": (
             "Running Rivals is a competitive running log and team analytics platform featuring "
             "Athletic.net rival matchmaking across 100m to Marathon, run logs with photos, "
-            "team conversations, course time conversion, VDOT zones, and NCAA recruiting standards."
+            "team workouts, course time conversion, VDOT zones, and NCAA recruiting standards."
         ),
     }
     seo_html = f"""
@@ -290,6 +292,7 @@ def init_db():
             pr_3200 TEXT DEFAULT '',
             pr_5k TEXT DEFAULT '',
             rival TEXT DEFAULT '',
+            contest_mode TEXT DEFAULT 'Weekly Mileage',
             weekly_goal REAL DEFAULT 25.0,
             goal_race_name TEXT DEFAULT '',
             goal_race_date TEXT DEFAULT '',
@@ -363,6 +366,19 @@ def init_db():
         )
     """)
     cur.execute("""
+        CREATE TABLE IF NOT EXISTS team_wod (
+            team TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            miles REAL NOT NULL,
+            minutes REAL NOT NULL,
+            surface TEXT NOT NULL,
+            rpe INTEGER NOT NULL,
+            notes TEXT NOT NULL,
+            posted_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS crew_goals (
             team TEXT PRIMARY KEY,
             goal_title TEXT NOT NULL,
@@ -372,6 +388,7 @@ def init_db():
 
     for alter_sql in [
         "ALTER TABLE users ADD COLUMN recovery_pin_hash TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN contest_mode TEXT DEFAULT 'Weekly Mileage'",
         "ALTER TABLE users ADD COLUMN weekly_goal REAL DEFAULT 25.0",
         "ALTER TABLE users ADD COLUMN goal_race_name TEXT DEFAULT ''",
         "ALTER TABLE users ADD COLUMN goal_race_date TEXT DEFAULT ''",
@@ -541,6 +558,19 @@ def compute_last_week_recap(my_runs, rival_runs, today_dt) -> tuple[float, float
         1,
     )
     return my_last, riv_last
+
+
+def compute_best_weekly_effort_points(run_tuples, week_start_dt) -> float:
+    """Evaluates best single run of the week using the 1000-pt performance scale."""
+    best_pts = 0.0
+    for r_dt, r_mi, r_min in run_tuples:
+        if parse_run_date_safe(r_dt) >= week_start_dt and float(r_mi) > 0 and float(r_min) > 0:
+            meters = float(r_mi) * 1609.344
+            sec = float(r_min) * 60.0
+            pts = compute_cross_event_points("Custom", sec, custom_meters=meters)
+            if pts > best_pts:
+                best_pts = pts
+    return round(best_pts, 1)
 
 
 def parse_time_to_seconds(time_str: str):
@@ -1175,7 +1205,11 @@ def render_help_center(webhook_url: str = ""):
 # ---------------------------------------------------------
 # Splits, VDOT, 7-Day Plan, Environmental & Track Tools
 # ---------------------------------------------------------
-def render_splits_and_vdot_tools(default_5k_pr: str = "18:30", target_weekly_miles: float = 30.0):
+def render_splits_and_vdot_tools(
+    default_5k_pr: str = "18:30",
+    target_weekly_miles: float = 30.0,
+    rival_ghost_options: dict | None = None,
+):
     sub_splits, sub_vdot, sub_plan, sub_env, sub_track, sub_timer, sub_warmup = st.tabs([
         "Splits",
         "VDOT",
@@ -1347,7 +1381,14 @@ def render_splits_and_vdot_tools(default_5k_pr: str = "18:30", target_weekly_mil
         st.dataframe(pd.DataFrame(lane_rows), use_container_width=True, hide_index=True)
 
     with sub_timer:
-        target_lap_sec = st.number_input("Lap Beep (sec)", min_value=15.0, max_value=600.0, value=round(lap_400_sec, 1), step=0.5)
+        default_beep = round(lap_400_sec, 1)
+        if rival_ghost_options:
+            ghost_labels = ["Custom / Splits Tab Pace"] + list(rival_ghost_options.keys())
+            picked_ghost = st.selectbox("Rival Ghost Pace Beep (400m Lap)", ghost_labels, key="ghost_beep_sel")
+            if picked_ghost != "Custom / Splits Tab Pace":
+                default_beep = round(rival_ghost_options[picked_ghost], 1)
+
+        target_lap_sec = st.number_input("Lap Beep Interval (sec)", min_value=10.0, max_value=600.0, value=float(default_beep), step=0.1)
         timer_html = f"""
         <div style="background:#1e293b; color:#f8fafc; padding:16px; border-radius:10px; border:1px solid #334155; font-family:Inter, sans-serif;">
           <div style="font-size:38px; font-weight:700; text-align:center; margin-bottom:10px; font-variant-numeric:tabular-nums;" id="clock">00:00.0</div>
@@ -1918,11 +1959,11 @@ cur = conn.cursor()
 
 cur.execute(
     "SELECT team, pr_100, pr_200, pr_400, pr_800, pr_1200, pr_1600, pr_3mi, pr_5k, pr_half, pr_marathon, "
-    "pr_custom_event, pr_custom_time, rival, weekly_goal, goal_race_name, goal_race_date "
+    "pr_custom_event, pr_custom_time, rival, COALESCE(contest_mode, 'Weekly Mileage'), weekly_goal, goal_race_name, goal_race_date "
     "FROM users WHERE username = ?",
     (username,),
 )
-user_profile = cur.fetchone() or ("", "", "", "", "", "", "", "", "", "", "", "", "", "", 25.0, "", "")
+user_profile = cur.fetchone() or ("", "", "", "", "", "", "", "", "", "", "", "", "", "", "Weekly Mileage", 25.0, "", "")
 (
     user_team,
     pr_100,
@@ -1938,11 +1979,14 @@ user_profile = cur.fetchone() or ("", "", "", "", "", "", "", "", "", "", "", ""
     pr_custom_event,
     pr_custom_time,
     user_rival,
+    contest_mode,
     weekly_goal,
     goal_race_name,
     goal_race_date,
 ) = user_profile
 weekly_goal = float(weekly_goal) if weekly_goal else 25.0
+if contest_mode not in CONTEST_MODES:
+    contest_mode = "Weekly Mileage"
 
 my_all_prs = {
     "100m": pr_100 or "",
@@ -1978,20 +2022,47 @@ week_miles = round(
     sum(float(r[2]) for r in my_runs if parse_run_date_safe(r[1]) >= week_start),
     1,
 )
+my_active_days_wk = len({parse_run_date_safe(r[1]) for r in my_runs if parse_run_date_safe(r[1]) >= week_start})
+my_best_pts_wk = compute_best_weekly_effort_points([(r[1], r[2], r[3]) for r in my_runs], week_start)
 last_7d_miles, chronic_wk_avg, acwr_ratio = compute_acwr(my_runs, today_dt)
 
 rival_week_miles = 0.0
+rival_active_days_wk = 0
+rival_best_pts_wk = 0.0
 rival_total_miles = 0.0
 rival_streak = 0
 rival_team_display = ""
 riv_runs_all = []
+rival_ghost_options = {}
 
 if user_rival:
-    cur.execute("SELECT team FROM users WHERE username = ?", (user_rival,))
+    cur.execute(
+        "SELECT team, pr_100, pr_200, pr_400, pr_800, pr_1200, pr_1600, pr_3mi, pr_5k, pr_half, pr_marathon "
+        "FROM users WHERE username = ?",
+        (user_rival,),
+    )
     rt_row = cur.fetchone()
-    rival_team_display = rt_row[0] if (rt_row and rt_row[0]) else ""
+    if rt_row:
+        rival_team_display = rt_row[0] or ""
+        riv_pr_fields = [
+            ("100m", rt_row[1], 100.0),
+            ("200m", rt_row[2], 200.0),
+            ("400m", rt_row[3], 400.0),
+            ("800m", rt_row[4], 800.0),
+            ("1200m", rt_row[5], 1200.0),
+            ("1600m", rt_row[6], 1600.0),
+            ("3 Mile", rt_row[7], 4828.03),
+            ("5K", rt_row[8], 5000.0),
+            ("Half Marathon", rt_row[9], 21097.5),
+            ("Marathon", rt_row[10], 42195.0),
+        ]
+        for ev_label, mark_val, dist_m in riv_pr_fields:
+            sec_val = parse_time_to_seconds(mark_val)
+            if sec_val and sec_val > 0:
+                lap_400 = (sec_val / dist_m) * 400.0
+                rival_ghost_options[f"{user_rival} {ev_label} ({mark_val} → {lap_400:.1f}s/400m)"] = lap_400
 
-    cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (user_rival,))
+    cur.execute("SELECT run_date, miles, minutes FROM runs WHERE username = ?", (user_rival,))
     riv_runs_all = cur.fetchall()
     rival_total_miles = round(sum(float(x[1]) for x in riv_runs_all), 1)
     rival_streak = calculate_streak([x[0] for x in riv_runs_all])
@@ -1999,6 +2070,16 @@ if user_rival:
         sum(float(x[1]) for x in riv_runs_all if parse_run_date_safe(x[0]) >= week_start),
         1,
     )
+    rival_active_days_wk = len({parse_run_date_safe(x[0]) for x in riv_runs_all if parse_run_date_safe(x[0]) >= week_start})
+    rival_best_pts_wk = compute_best_weekly_effort_points(riv_runs_all, week_start)
+
+team_wod_row = None
+if user_team:
+    cur.execute(
+        "SELECT title, miles, minutes, surface, rpe, notes, posted_by, updated_at FROM team_wod WHERE team = ?",
+        (user_team,),
+    )
+    team_wod_row = cur.fetchone()
 
 has_weekly_crown = False
 crew_weekly_leader = ""
@@ -2028,16 +2109,35 @@ with top_r:
         st.rerun()
 
 if user_rival:
-    diff_wk = round(week_miles - rival_week_miles, 1)
-    combined_wk = max(week_miles + rival_week_miles, 0.1)
-    my_share = min(max(week_miles / combined_wk, 0.05), 0.95) if (week_miles > 0 or rival_week_miles > 0) else 0.5
     cross_tag = f" ({rival_team_display})" if rival_team_display else ""
     w_cnt, l_cnt, t_cnt = compute_rivalry_series_record(my_runs, riv_runs_all, today_dt)
 
-    if diff_wk > 0:
-        status_txt = f"Ahead by {diff_wk} mi"
-    elif diff_wk < 0:
-        status_txt = f"Behind by {abs(diff_wk)} mi"
+    if contest_mode == "Active Days":
+        my_val_disp = f"{my_active_days_wk}d"
+        riv_val_disp = f"{rival_active_days_wk}d"
+        diff_val = my_active_days_wk - rival_active_days_wk
+        unit_suffix = "d"
+        combined_score = max(my_active_days_wk + rival_active_days_wk, 1)
+        my_share = min(max(my_active_days_wk / combined_score, 0.05), 0.95) if (my_active_days_wk > 0 or rival_active_days_wk > 0) else 0.5
+    elif contest_mode == "Best Effort Points":
+        my_val_disp = f"{my_best_pts_wk} pts"
+        riv_val_disp = f"{rival_best_pts_wk} pts"
+        diff_val = round(my_best_pts_wk - rival_best_pts_wk, 1)
+        unit_suffix = " pts"
+        combined_score = max(my_best_pts_wk + rival_best_pts_wk, 1.0)
+        my_share = min(max(my_best_pts_wk / combined_score, 0.05), 0.95) if (my_best_pts_wk > 0 or rival_best_pts_wk > 0) else 0.5
+    else:
+        my_val_disp = f"{week_miles} mi"
+        riv_val_disp = f"{rival_week_miles} mi"
+        diff_val = round(week_miles - rival_week_miles, 1)
+        unit_suffix = " mi"
+        combined_score = max(week_miles + rival_week_miles, 0.1)
+        my_share = min(max(week_miles / combined_score, 0.05), 0.95) if (week_miles > 0 or rival_week_miles > 0) else 0.5
+
+    if diff_val > 0:
+        status_txt = f"Ahead by {diff_val}{unit_suffix}"
+    elif diff_val < 0:
+        status_txt = f"Behind by {abs(diff_val)}{unit_suffix}"
     else:
         status_txt = "Tied"
 
@@ -2045,7 +2145,7 @@ if user_rival:
         f"""
         <div class="white-card" style="background-color: #FFFFFF; border: 1px solid #000000; border-radius: 8px; padding: 0.75rem 1rem; margin: 0.4rem 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
             <span style="font-weight: 700; font-size: 1rem;">
-                You ({week_miles} mi) vs. {user_rival}{cross_tag} ({rival_week_miles} mi)
+                [{contest_mode}] You ({my_val_disp}) vs. {user_rival}{cross_tag} ({riv_val_disp})
             </span>
             <span style="font-size: 0.9rem;">
                 {status_txt} • Series: {w_cnt}W-{l_cnt}L-{t_cnt}T
@@ -2142,9 +2242,29 @@ tab_rival, tab_log, tab_feed, tab_board, tab_converter, tab_gear, tab_calc = st.
 ])
 
 # ---------------------------------------------------------
-# Tab 1: Choose or Auto-Match Rival & Head-to-Head Ledger
+# Tab 1: Choose or Auto-Match Rival, Contest Mode & H2H Ledger
 # ---------------------------------------------------------
 with tab_rival:
+    st.subheader("Weekly Contest Format")
+    cm_c1, cm_c2 = st.columns([3.0, 1.0])
+    with cm_c1:
+        selected_contest_mode = st.selectbox(
+            "Race your rival by:",
+            CONTEST_MODES,
+            index=CONTEST_MODES.index(contest_mode),
+            help="Weekly Mileage = total miles | Active Days = days with a logged run | Best Effort Points = highest 1000-pt performance score this week.",
+        )
+    with cm_c2:
+        st.write("")
+        st.write("")
+        if st.button("Save Mode", use_container_width=True):
+            cur.execute("UPDATE users SET contest_mode = ? WHERE username = ?", (selected_contest_mode, username))
+            conn.commit()
+            safe_sync(conn)
+            st.success(f"Set to {selected_contest_mode}!")
+            st.rerun()
+
+    st.divider()
     st.subheader("Find or Switch Rival")
     logged_match_mode = st.radio(
         "Mode",
@@ -2408,20 +2528,46 @@ with tab_rival:
 
 
 # ---------------------------------------------------------
-# Tab 2: Log Run, Quick-Tap Workout Presets, Photo & GPX
+# Tab 2: Log Run, Team WOD 1-Tap Fill, Presets, Photo & GPX
 # ---------------------------------------------------------
 with tab_log:
     if "active_workout_preset" not in st.session_state:
         st.session_state["active_workout_preset"] = None
+    if "active_wod_prefill" not in st.session_state:
+        st.session_state["active_wod_prefill"] = None
 
+    if team_wod_row:
+        wod_title, wod_mi, wod_min, wod_surf, wod_rpe, wod_notes, wod_by, wod_ts = team_wod_row
+        with st.container(border=True):
+            wc1, wc2 = st.columns([3.5, 1.3])
+            with wc1:
+                st.markdown(f"**{user_team} Workout of the Day:** {wod_title}")
+                st.caption(f"{wod_mi} mi • {wod_min} min • {wod_surf} • RPE {wod_rpe}/10 (Posted by {wod_by})")
+                if wod_notes:
+                    st.write(wod_notes)
+            with wc2:
+                st.write("")
+                if st.button("Log Today's Workout", type="primary", use_container_width=True):
+                    st.session_state["active_wod_prefill"] = {
+                        "miles": float(wod_mi),
+                        "minutes": float(wod_min),
+                        "surface": wod_surf,
+                        "rpe": int(wod_rpe),
+                        "notes": f"{wod_title} — {wod_notes}".strip(" —"),
+                    }
+                    st.session_state["active_workout_preset"] = None
+                    st.rerun()
+
+    wod_data = st.session_state.get("active_wod_prefill")
     preset_data = WORKOUT_PRESETS.get(st.session_state["active_workout_preset"]) if st.session_state["active_workout_preset"] else None
+    active_fill = wod_data or preset_data
 
-    default_miles = preset_data["miles"] if preset_data else 3.0
-    default_minutes = preset_data["minutes"] if preset_data else 24.0
+    default_miles = active_fill["miles"] if active_fill else 3.0
+    default_minutes = active_fill["minutes"] if active_fill else 24.0
     default_date = get_local_today()
-    default_notes = preset_data["notes"] if preset_data else ""
-    default_surface = preset_data["surface"] if preset_data else "Road"
-    default_rpe = preset_data["rpe"] if preset_data else 5
+    default_notes = active_fill["notes"] if active_fill else ""
+    default_surface = active_fill["surface"] if active_fill else "Road"
+    default_rpe = active_fill["rpe"] if active_fill else 5
     default_elev = 0.0
     gpx_coords = (None, None, None, None)
 
@@ -2472,6 +2618,7 @@ with tab_log:
         with p_cols[idx]:
             if st.button(p_name, key=f"preset_btn_{p_name}", use_container_width=True):
                 st.session_state["active_workout_preset"] = p_name
+                st.session_state["active_wod_prefill"] = None
                 st.rerun()
 
     surface_choices = ["Road", "Dirt / Trail", "Track", "Grass / XC", "Treadmill"]
@@ -2538,6 +2685,7 @@ with tab_log:
             conn.commit()
             safe_sync(conn)
             st.session_state["active_workout_preset"] = None
+            st.session_state["active_wod_prefill"] = None
             st.success(f"Saved {miles} mi!")
             st.rerun()
 
@@ -2574,16 +2722,46 @@ with tab_log:
 
 
 # ---------------------------------------------------------
-# Tab 3: Activity Feed (With Run Comments) & Team Conversations
+# Tab 3: Activity Feed (With Comments), Team WOD & Team Chat
 # ---------------------------------------------------------
 with tab_feed:
     feed_view = st.radio("View", ["Activity Feed", "Team Chat"], horizontal=True)
 
     if feed_view == "Team Chat":
         if not user_team:
-            st.info("Set your **Team or School** in the **PRs & Gear** tab to unlock your team's conversation thread.")
+            st.info("Set your **Team or School** in the **PRs & Gear** tab to unlock your team's conversation thread and Workout of the Day.")
         else:
-            st.subheader(f"{user_team} Team Chat")
+            st.subheader(f"{user_team} Team Hub")
+            with st.expander("Post or Update Team Workout of the Day (WOD)", expanded=False):
+                with st.form("team_wod_form"):
+                    w_title = st.text_input("Workout Title", value=team_wod_row[0] if team_wod_row else "6×800m Interval Session")
+                    wc_1, wc_2, wc_3, wc_4 = st.columns(4)
+                    with wc_1:
+                        w_mi = st.number_input("Miles", 0.5, 30.0, float(team_wod_row[1]) if team_wod_row else 6.0, 0.5)
+                    with wc_2:
+                        w_min = st.number_input("Minutes", 5.0, 300.0, float(team_wod_row[2]) if team_wod_row else 42.0, 1.0)
+                    with wc_3:
+                        w_surf = st.selectbox("Surface", ["Track", "Road", "Dirt / Trail", "Grass / XC"], index=0)
+                    with wc_4:
+                        w_rpe = st.number_input("Effort (1-10)", 1, 10, int(team_wod_row[4]) if team_wod_row else 8, 1)
+                    w_notes = st.text_input("Splits / Details", value=team_wod_row[5] if team_wod_row else "2 mi warm-up + 6×800m @ 5K pace (90s rest) + 1 mi cool-down")
+                    if st.form_submit_button("Pin Workout of the Day", type="primary"):
+                        cur.execute(
+                            "INSERT INTO team_wod (team, title, miles, minutes, surface, rpe, notes, posted_by, updated_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT(team) DO UPDATE SET title=excluded.title, miles=excluded.miles, minutes=excluded.minutes, "
+                            "surface=excluded.surface, rpe=excluded.rpe, notes=excluded.notes, posted_by=excluded.posted_by, updated_at=excluded.updated_at",
+                            (user_team, w_title.strip(), float(w_mi), float(w_min), w_surf, int(w_rpe), w_notes.strip(), username, get_local_now().strftime("%b %d")),
+                        )
+                        conn.commit()
+                        safe_sync(conn)
+                        st.success("Pinned Workout of the Day!")
+                        st.rerun()
+
+            if team_wod_row:
+                wod_title, wod_mi, wod_min, wod_surf, wod_rpe, wod_notes, wod_by, wod_ts = team_wod_row
+                st.info(f"**Pinned WOD ({wod_ts} by {wod_by}):** **{wod_title}** — {wod_mi} mi / {wod_min} min ({wod_surf}, RPE {wod_rpe}/10). _{wod_notes}_")
+
             with st.form("team_chat_form", clear_on_submit=True):
                 tc1, tc2 = st.columns([4.2, 1])
                 with tc1:
@@ -3030,10 +3208,11 @@ with tab_gear:
 
 
 # ---------------------------------------------------------
-# Tab 7: Splits, VDOT, 7-Day Plan, Weather & Lap Timer
+# Tab 7: Splits, VDOT, 7-Day Plan, Weather & Rival Ghost Lap Timer
 # ---------------------------------------------------------
 with tab_calc:
     render_splits_and_vdot_tools(
         default_5k_pr=pr_5k if pr_5k else "18:30",
         target_weekly_miles=weekly_goal,
+        rival_ghost_options=rival_ghost_options,
     )
