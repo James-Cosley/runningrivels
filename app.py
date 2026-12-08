@@ -376,7 +376,8 @@ def make_watch_token(username: str) -> str:
     secret = os.environ.get("TURSO_AUTH_TOKEN", "runningrivels-secret-salt")
     raw = f"{username.strip().lower()}:{secret}".encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:24]
-    
+
+
 def make_remember_token(username: str, days: int = 30) -> str:
     secret = os.environ.get("TURSO_AUTH_TOKEN", "runningrivels-secret-salt").encode("utf-8")
     exp = int((datetime.utcnow() + timedelta(days=days)).timestamp())
@@ -401,6 +402,7 @@ def verify_remember_token(token: str) -> str | None:
     except Exception:
         return None
     return None
+
 
 def calculate_streak(dates_list) -> int:
     if not dates_list:
@@ -1071,8 +1073,8 @@ def render_help_center(webhook_url: str = ""):
 
         st.markdown(
             f"""
-            <div style="color: #000000 !important; background-color: #FFFFFF; border: 1px solid #000000; border-radius: 6px; padding: 0.5rem 0.75rem; font-size: 0.85rem; margin-bottom: 0.6rem;">
-                <strong style="color: #000000 !important;">Database:</strong> {status_label}
+            <div class="white-card" style="background-color: #FFFFFF; border: 1px solid #000000; border-radius: 6px; padding: 0.5rem 0.75rem; font-size: 0.85rem; margin-bottom: 0.6rem;">
+                <strong>Database:</strong> {status_label}
             </div>
             """,
             unsafe_allow_html=True,
@@ -1362,21 +1364,26 @@ def render_splits_and_vdot_tools(default_5k_pr: str = "18:30", target_weekly_mil
 
 
 # ---------------------------------------------------------
-# App Initialization & Executive Styling
+# App Initialization, Remember-Me Session & Executive Styling
 # ---------------------------------------------------------
 init_db()
 inject_seo_metadata()
 
 if "user" not in st.session_state:
     st.session_state["user"] = None
-if "user" not in st.session_state:
-    st.session_state["user"] = None
 if "remember_token_to_save" not in st.session_state:
     st.session_state["remember_token_to_save"] = None
 if "clear_remember_token" not in st.session_state:
     st.session_state["clear_remember_token"] = False
+if "show_find_rival_hero" not in st.session_state:
+    st.session_state["show_find_rival_hero"] = True
+if "show_auth_box" not in st.session_state:
+    st.session_state["show_auth_box"] = True
+if "pending_rival" not in st.session_state:
+    st.session_state["pending_rival"] = ""
+if "pending_pr" not in st.session_state:
+    st.session_state["pending_pr"] = ("1600m", "4:55")
 
-# 1. Check URL token passed from browser localStorage
 url_rem_tok = st.query_params.get("rem", "").strip()
 if not st.session_state["user"] and url_rem_tok:
     valid_u = verify_remember_token(url_rem_tok)
@@ -1387,7 +1394,6 @@ if not st.session_state["user"] and url_rem_tok:
     except Exception:
         pass
 
-# 2. Browser localStorage bridge (saves, restores, or clears the token)
 if st.session_state.get("clear_remember_token"):
     components.html(
         "<script>try{window.parent.localStorage.removeItem('rr_rem_tok');}catch(e){}</script>",
@@ -1419,14 +1425,6 @@ elif not st.session_state["user"] and not url_rem_tok:
         """,
         height=0,
     )
-if "show_find_rival_hero" not in st.session_state:
-    st.session_state["show_find_rival_hero"] = True
-if "show_auth_box" not in st.session_state:
-    st.session_state["show_auth_box"] = True
-if "pending_rival" not in st.session_state:
-    st.session_state["pending_rival"] = ""
-if "pending_pr" not in st.session_state:
-    st.session_state["pending_pr"] = ("1600m", "4:55")
 
 query_crew = st.query_params.get("crew", "").strip()
 if st.query_params.get("auth", "") == "1":
@@ -1456,6 +1454,14 @@ st.markdown(
     [data-testid="stAlert"] strong,
     [data-testid="stAlert"] em,
     [data-testid="stAlert"] div {
+        color: #000000 !important;
+    }
+    .white-card,
+    .white-card div,
+    .white-card span,
+    .white-card strong,
+    .white-card a,
+    .white-card p {
         color: #000000 !important;
     }
     [data-testid="stMetricValue"] {
@@ -1632,11 +1638,11 @@ if not st.session_state["user"]:
                 gap_txt = f" • Gap: <strong>{matched['diff']:.2f}s</strong>" if matched.get("diff", 0) > 0 else ""
                 st.markdown(
                     f"""
-                    <div style="color: #000000 !important; background-color: #FFFFFF; border: 1px solid #000000; border-radius: 8px; padding: 0.85rem 1rem; margin-top: 0.6rem;">
-                        <div style="font-size: 1.05rem; font-weight: 700; color: #000000 !important;">
-                            Rival: <a href="{profile_link}" target="_blank" style="color: #000000 !important; text-decoration: underline;">{matched['username']}</a> ({matched['school']})
+                    <div class="white-card" style="background-color: #FFFFFF; border: 1px solid #000000; border-radius: 8px; padding: 0.85rem 1rem; margin-top: 0.6rem;">
+                        <div style="font-size: 1.05rem; font-weight: 700;">
+                            Rival: <a href="{profile_link}" target="_blank" style="text-decoration: underline;">{matched['username']}</a> ({matched['school']})
                         </div>
-                        <div style="font-size: 0.9rem; color: #000000 !important; margin-top: 0.2rem;">
+                        <div style="font-size: 0.9rem; margin-top: 0.2rem;">
                             {matched['event']}: <strong>{matched['time']}</strong>{gap_txt}
                         </div>
                     </div>
@@ -1700,7 +1706,6 @@ if not st.session_state["user"]:
                     p_in = st.text_input("Password", type="password")
                     remember_login = st.checkbox("Remember me for 30 days", value=True, key="rem_login")
                     if st.form_submit_button("Sign In", type="primary", use_container_width=True):
-                        
                         conn = get_db(sync_first=True)
                         cur = conn.cursor()
                         cur.execute(
@@ -1796,7 +1801,7 @@ if not st.session_state["user"]:
         else:
             st.markdown(
                 """
-                <div style="color: #000000 !important; background-color: #FFFFFF; border: 1px solid #000000; border-radius: 6px; padding: 0.75rem 1rem; font-weight: 500;">
+                <div class="white-card" style="background-color: #FFFFFF; border: 1px solid #000000; border-radius: 6px; padding: 0.75rem 1rem; font-weight: 500;">
                     Create an account to claim #1 on the leaderboard.
                 </div>
                 """,
@@ -1967,11 +1972,11 @@ if user_rival:
 
     st.markdown(
         f"""
-        <div style="color: #000000 !important; background-color: #FFFFFF; border: 1px solid #000000; border-radius: 8px; padding: 0.75rem 1rem; margin: 0.4rem 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
-            <span style="color: #000000 !important; font-weight: 700; font-size: 1rem;">
+        <div class="white-card" style="background-color: #FFFFFF; border: 1px solid #000000; border-radius: 8px; padding: 0.75rem 1rem; margin: 0.4rem 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+            <span style="font-weight: 700; font-size: 1rem;">
                 You ({week_miles} mi) vs. {user_rival}{cross_tag} ({rival_week_miles} mi)
             </span>
-            <span style="color: #000000 !important; font-size: 0.9rem;">
+            <span style="font-size: 0.9rem;">
                 {status_txt} • Series: {w_cnt}W-{l_cnt}L-{t_cnt}T
             </span>
         </div>
@@ -2285,10 +2290,6 @@ with tab_rival:
             if pair_key in seen_pairs:
                 continue
             seen_pairs.add(pair_key)
-
-            cur.execute("SELECT team FROM users WHERE username = ?", (u2,))
-            r2_tm_row = cur.fetchone()
-            tm2 = r2_tm_row[0] if (r2_tm_row and r2_tm_row[0]) else "Open"
 
             cur.execute("SELECT run_date, miles FROM runs WHERE username = ?", (u1,))
             w1 = round(sum(float(x[1]) for x in cur.fetchall() if parse_run_date_safe(x[0]) >= week_start), 1)
