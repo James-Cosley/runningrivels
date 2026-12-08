@@ -25,6 +25,8 @@ SITE_DISPLAY = SITE_URL.replace("https://", "").replace("http://", "")
 try:
     from rival_matcher import (
         EVENT_TO_DB_COL,
+        auto_sync_athlete_prs,
+        fetch_full_athlete_prs,
         persist_real_athletic_net_rival,
         resolve_section_from_city,
         search_athletic_net_by_name_or_school,
@@ -48,6 +50,16 @@ except ImportError:
             "Half Marathon": "pr_half",
             "Marathon": "pr_marathon",
         },
+    )
+    auto_sync_athlete_prs = getattr(
+        _rm,
+        "auto_sync_athlete_prs",
+        lambda conn, cur, target_username, school_hint="", force=False, respect_manual_lock=True: {},
+    )
+    fetch_full_athlete_prs = getattr(
+        _rm,
+        "fetch_full_athlete_prs",
+        lambda athlete_name, school_or_team="": {},
     )
     persist_real_athletic_net_rival = _rm.persist_real_athletic_net_rival
     resolve_section_from_city = _rm.resolve_section_from_city
@@ -184,7 +196,7 @@ def inject_seo_metadata():
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
         "description": (
             "Running Rivals is a competitive running log and team analytics platform featuring "
-            "Athletic.net rival matchmaking across 100m to Marathon, Strava archive imports, "
+            "Athletic.net rival matchmaking across 100m to Marathon, automatic PR syncing, Strava archive imports, "
             "interactive route mapping, team chat, course conversion, and NCAA recruiting standards."
         ),
     }
@@ -301,7 +313,9 @@ def init_db():
             goal_race_date TEXT DEFAULT '',
             pr_100 TEXT DEFAULT '',
             pr_400 TEXT DEFAULT '',
-            is_ai_rival INTEGER DEFAULT 0
+            is_ai_rival INTEGER DEFAULT 0,
+            last_pr_sync TEXT DEFAULT '',
+            pr_locked INTEGER DEFAULT 0
         )
     """)
     cur.execute("""
@@ -427,6 +441,8 @@ def init_db():
         "ALTER TABLE users ADD COLUMN pr_custom_event TEXT DEFAULT ''",
         "ALTER TABLE users ADD COLUMN pr_custom_time TEXT DEFAULT ''",
         "ALTER TABLE users ADD COLUMN is_ai_rival INTEGER DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN last_pr_sync TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN pr_locked INTEGER DEFAULT 0",
         "ALTER TABLE runs ADD COLUMN shoe TEXT DEFAULT ''",
         "ALTER TABLE runs ADD COLUMN start_lat REAL DEFAULT NULL",
         "ALTER TABLE runs ADD COLUMN start_lon REAL DEFAULT NULL",
@@ -641,7 +657,6 @@ def format_seconds_to_pace(sec: float, include_hundredths: bool = False) -> str:
 
 
 def check_and_record_automatic_pr(conn, cur, username: str, miles: float, minutes: float, run_date_str: str, my_all_prs: dict) -> str | None:
-    """Detects if a logged run matches a standard race distance and beats the runner's saved PR."""
     if miles <= 0 or minutes <= 0:
         return None
     total_sec = minutes * 60.0
@@ -1172,7 +1187,6 @@ def parse_gpx_bytes(raw_bytes: bytes):
     if len(trimmed_coords) < 2:
         trimmed_coords = [[round(p[0], 5), round(p[1], 5)] for p in points]
 
-    # Downsample route polyline to max 120 points for fast DB storage & map rendering
     if len(trimmed_coords) > 120:
         step = len(trimmed_coords) / 120.0
         trimmed_coords = [trimmed_coords[int(i * step)] for i in range(120)]
@@ -1213,7 +1227,6 @@ def _parse_strava_date(raw_date: str) -> str:
 
 
 def parse_strava_bulk_export(uploaded_file) -> list[dict]:
-    """Parses a full Strava Bulk Export .ZIP or standalone activities.csv into normalized run dicts."""
     uploaded_file.seek(0)
     raw = uploaded_file.read()
     fname = uploaded_file.name.lower()
@@ -1232,7 +1245,6 @@ def parse_strava_bulk_export(uploaded_file) -> list[dict]:
             except ValueError:
                 dist_val = 0.0
 
-            # Strava activities.csv stores Distance in km (or meters if > 1000 for typical runs)
             if dist_val > 500:
                 miles = round(dist_val / 1609.344, 2)
             else:
@@ -1478,7 +1490,7 @@ def render_interactive_route_mapper(center_lat: float = 33.042, center_lon: floa
 
 
 # ---------------------------------------------------------
-# Help & Device Integration Popover (Includes Cloud Sync Badge)
+# Help & Device Integration Popover
 # ---------------------------------------------------------
 def render_help_center(webhook_url: str = ""):
     with st.popover("Help & Sync", use_container_width=False):
@@ -2123,6 +2135,7 @@ if not st.session_state["user"]:
                                     ),
                                 )
                                 conn.commit()
+                                auto_sync_athlete_prs(conn, cur, new_u.strip(), school_hint=new_team.strip(), force=False, respect_manual_lock=True)
                                 safe_sync(conn)
                                 st.session_state["user"] = new_u.strip()
                                 if remember_signup:
@@ -2361,7 +2374,7 @@ last_7d_miles, chronic_wk_avg, acwr_ratio = compute_acwr(my_runs, today_dt)
 # Multi-Rival Active Switcher
 active_rival = user_rival
 if len(rivals_roster) > 1:
-    sw_c1, sw_c2 = st.columns([2.2, 2.8])
+    sw_c1, _ = st.columns([2.2, 2.8])
     with sw_c1:
         active_rival = st.selectbox(
             "Active Rival (Roster)",
@@ -2385,6 +2398,7 @@ riv_runs_all = []
 rival_ghost_options = {}
 
 if active_rival:
+    auto_sync_athlete_prs(conn, cur, active_rival, force=False, respect_manual_lock=True)
     cur.execute(
         "SELECT team, pr_100, pr_200, pr_400, pr_800, pr_1200, pr_1600, pr_3mi, pr_5k, pr_half, pr_marathon "
         "FROM users WHERE username = ?",
@@ -2594,7 +2608,7 @@ tab_rival, tab_log, tab_feed, tab_board, tab_converter, tab_gear, tab_calc = st.
 ])
 
 # ---------------------------------------------------------
-# Tab 1: Multi-Rival Roster (Up to 3), Contest Mode & H2H Ledger
+# Tab 1: Multi-Rival Roster, Auto-Synced PRs & Manual Override
 # ---------------------------------------------------------
 with tab_rival:
     st.subheader("Weekly Contest Format")
@@ -2665,7 +2679,7 @@ with tab_rival:
             st.write("")
             if st.button("Find Rival", type="primary", use_container_width=True):
                 target_pr = my_all_prs.get(logged_ev, "") or DEFAULT_EVENT_MARKS.get(logged_ev, "4:55")
-                with st.spinner("Matching..."):
+                with st.spinner("Matching & syncing verified Athletic.net PRs..."):
                     found = search_athletic_net_section_rivals(
                         user_city=logged_city,
                         event_short=logged_ev,
@@ -2693,7 +2707,8 @@ with tab_rival:
             st.write("")
             st.write("")
             if st.button("Search", type="primary", use_container_width=True):
-                hits = search_athletic_net_by_name_or_school(logged_manual_q, gender=logged_manual_gen)
+                with st.spinner("Searching Athletic.net..."):
+                    hits = search_athletic_net_by_name_or_school(logged_manual_q, gender=logged_manual_gen)
                 if hits:
                     for item in hits:
                         persist_real_athletic_net_rival(conn, cur, item, hash_password, safe_sync)
@@ -2760,6 +2775,7 @@ with tab_rival:
             st.write("")
             st.write("")
             if st.button("Add to Rivalry Roster", type="primary", use_container_width=True):
+                auto_sync_athlete_prs(conn, cur, chosen_rival, force=False, respect_manual_lock=True)
                 updated_roster = [chosen_rival] + [x for x in rivals_roster if x != chosen_rival]
                 updated_roster = updated_roster[:3]
                 cur.execute(
@@ -2774,12 +2790,13 @@ with tab_rival:
                 st.rerun()
 
         cur.execute(
-            "SELECT team, pr_100, pr_200, pr_400, pr_800, pr_1200, pr_1600, pr_3mi, pr_5k, pr_half, pr_marathon, pr_custom_time "
+            "SELECT team, pr_100, pr_200, pr_400, pr_800, pr_1200, pr_1600, pr_3mi, pr_5k, pr_half, pr_marathon, pr_custom_time, COALESCE(last_pr_sync, '') "
             "FROM users WHERE username = ?",
             (chosen_rival,),
         )
-        riv_prof = cur.fetchone() or ("", "", "", "", "", "", "", "", "", "", "", "")
+        riv_prof = cur.fetchone() or ("", "", "", "", "", "", "", "", "", "", "", "", "")
         riv_team = riv_prof[0]
+        riv_last_sync = riv_prof[12]
         riv_prs_map = {
             "100m": riv_prof[1],
             "200m": riv_prof[2],
@@ -2810,7 +2827,29 @@ with tab_rival:
                 st.markdown(f"**{chosen_rival}** ({riv_team or 'Open'})")
                 st.caption(f"Week: {r_wk_miles} mi • Total: {r_miles} mi • Streak: {r_streak}d")
 
-        st.markdown("**PR Comparison**")
+        pr_hdr_l, pr_hdr_r = st.columns([3.0, 1.5])
+        with pr_hdr_l:
+            st.markdown("**PR Comparison (Auto-Synced)**")
+            if riv_last_sync:
+                st.caption(f"Last synced: {riv_last_sync[:10]}")
+        with pr_hdr_r:
+            if st.button("Sync Rival PRs Now", key="btn_force_sync_rival", use_container_width=True):
+                with st.spinner(f"Fetching latest Athletic.net PRs for {chosen_rival}..."):
+                    synced_marks = auto_sync_athlete_prs(
+                        conn,
+                        cur,
+                        chosen_rival,
+                        school_hint=riv_team or "",
+                        force=True,
+                        respect_manual_lock=False,
+                    )
+                    safe_sync(conn)
+                if synced_marks:
+                    st.success(f"Synced {len(synced_marks)} PRs for {chosen_rival}!")
+                else:
+                    st.info("No newer marks found on Athletic.net.")
+                st.rerun()
+
         tape_rows = []
         for ev_lbl in STANDARD_EVENTS:
             my_mark = my_all_prs.get(ev_lbl, "")
@@ -2830,6 +2869,22 @@ with tab_rival:
             display_ev = f"Custom ({pr_custom_event})" if (ev_lbl == "Custom" and pr_custom_event) else ev_lbl
             tape_rows.append({"Event": display_ev, username: my_mark or "—", chosen_rival: riv_mark or "—", "Leader": adv})
         st.dataframe(pd.DataFrame(tape_rows), use_container_width=True, hide_index=True)
+
+        with st.expander("Manually Edit Rival's PR", expanded=False):
+            with st.form("fix_rival_pr_form"):
+                fix_ev = st.selectbox("Event", [e for e in STANDARD_EVENTS if e != "Custom"], index=5)
+                fix_mark = st.text_input("Verified PR Mark", placeholder="e.g., 4:34.20")
+                if st.form_submit_button("Save Rival PR"):
+                    if fix_mark.strip():
+                        col_name = EVENT_TO_DB_COL.get(fix_ev, "pr_1600")
+                        cur.execute(
+                            f"UPDATE users SET {col_name} = ?, pr_locked = 1 WHERE username = ?",
+                            (fix_mark.strip(), chosen_rival),
+                        )
+                        conn.commit()
+                        safe_sync(conn)
+                        st.success(f"Updated {chosen_rival}'s {fix_ev} PR to {fix_mark.strip()}!")
+                        st.rerun()
 
         with st.expander("Send Challenge or Share Matchup Card", expanded=False):
             g1, g2 = st.columns(2)
@@ -2934,7 +2989,6 @@ with tab_log:
     gpx_coords = (None, None, None, None)
     default_route_coords_json = ""
 
-    # 1. Interactive Click-to-Draw Map Route Logger
     with st.expander("Map Where You Ran (Interactive Route Builder)", expanded=False):
         st.caption("Tap along the roads or trails where you ran, click **Copy Route**, and paste the route code below.")
         last_lat, last_lon = 33.042, -116.868
@@ -2962,7 +3016,6 @@ with tab_log:
             except Exception:
                 st.warning("Invalid route code—tap at least 2 points on the map and click Copy Route.")
 
-    # 2. Full Strava Archive (.ZIP / activities.csv) Bulk Importer
     with st.expander("Import All Strava Data (.ZIP Archive or activities.csv)", expanded=False):
         st.caption(
             "Upload your full **Strava Export .ZIP** (from Strava → Settings → My Account → Download Your Archive) "
@@ -3015,7 +3068,6 @@ with tab_log:
                     st.success(f"Imported {imported_cnt} Strava runs! ({skipped_cnt} duplicates skipped)")
                     st.rerun()
 
-    # 3. Single .GPX File or Watch Webhook
     with st.expander("Import Single GPS Watch File (.GPX) or Webhook", expanded=False):
         gpx_file = st.file_uploader("Upload .GPX file (Garmin, Apple Watch, Coros, Strava)", type=["gpx"], key="gpx_uploader")
         if gpx_file is not None:
@@ -3626,10 +3678,35 @@ with tab_converter:
 
 
 # ---------------------------------------------------------
-# Tab 6: Profile, All 11 PRs, PR Progression Chart, NCAA & Shoes
+# Tab 6: Profile, AI Auto-Fill My PRs, Editable PRs, Progression & Shoes
 # ---------------------------------------------------------
 with tab_gear:
     st.subheader("Profile & Personal Records")
+
+    with st.container(border=True):
+        st.caption("Let AI look up your verified Athletic.net marks to pre-fill your PRs—you can edit any box below before saving.")
+        ai_c1, ai_c2, ai_c3 = st.columns([2.1, 1.7, 1.5])
+        with ai_c1:
+            ai_lookup_name = st.text_input("Your Athletic.net Full Name", value=username, key="ai_self_name")
+        with ai_c2:
+            ai_lookup_school = st.text_input("School / Team", value=user_team, placeholder="e.g., Ramona", key="ai_self_school")
+        with ai_c3:
+            st.write("")
+            st.write("")
+            if st.button("AI Auto-Fill My PRs", use_container_width=True):
+                with st.spinner("Searching Athletic.net for your PRs..."):
+                    fetched_me = fetch_full_athlete_prs(ai_lookup_name, ai_lookup_school)
+                if fetched_me.get("found"):
+                    st.session_state["ai_prefilled_prs"] = fetched_me["prs"]
+                    if fetched_me.get("school") and not user_team:
+                        st.session_state["ai_prefilled_school"] = fetched_me["school"]
+                    st.success(f"Found {len(fetched_me['prs'])} PRs! Review or edit any field below and click Save Profile & PRs.")
+                else:
+                    st.warning("No Athletic.net marks found for that name—enter your PRs manually below.")
+
+    ai_prs = st.session_state.get("ai_prefilled_prs", {})
+    default_team_val = st.session_state.get("ai_prefilled_school", user_team)
+
     default_race_dt = get_local_today() + timedelta(days=21)
     if goal_race_date:
         try:
@@ -3640,7 +3717,7 @@ with tab_gear:
     with st.form("pr_form"):
         c_t1, c_t2 = st.columns(2)
         with c_t1:
-            t_in = st.text_input("Team or School", value=user_team)
+            t_in = st.text_input("Team or School", value=default_team_val)
             gr_name = st.text_input("Goal Race (optional)", value=goal_race_name, placeholder="e.g., League Finals")
         with c_t2:
             wg_in = st.number_input("Weekly Mileage Goal", min_value=1.0, max_value=200.0, value=weekly_goal, step=1.0)
@@ -3648,17 +3725,17 @@ with tab_gear:
 
         c_pr1, c_pr2 = st.columns(2)
         with c_pr1:
-            p100 = st.text_input("100m", value=pr_100)
-            p200 = st.text_input("200m", value=pr_200)
-            p400 = st.text_input("400m", value=pr_400)
-            p800 = st.text_input("800m", value=pr_800)
-            p1200 = st.text_input("1200m", value=pr_1200)
+            p100 = st.text_input("100m", value=ai_prs.get("100m") or pr_100)
+            p200 = st.text_input("200m", value=ai_prs.get("200m") or pr_200)
+            p400 = st.text_input("400m", value=ai_prs.get("400m") or pr_400)
+            p800 = st.text_input("800m", value=ai_prs.get("800m") or pr_800)
+            p1200 = st.text_input("1200m", value=ai_prs.get("1200m") or pr_1200)
         with c_pr2:
-            p16 = st.text_input("1600m", value=pr_1600)
-            p3mi = st.text_input("3 Mile", value=pr_3mi)
-            p5k = st.text_input("5K", value=pr_5k)
-            phalf = st.text_input("Half Marathon", value=pr_half)
-            pmar = st.text_input("Marathon", value=pr_marathon)
+            p16 = st.text_input("1600m", value=ai_prs.get("1600m") or pr_1600)
+            p3mi = st.text_input("3 Mile", value=ai_prs.get("3 Mile") or pr_3mi)
+            p5k = st.text_input("5K", value=ai_prs.get("5K") or pr_5k)
+            phalf = st.text_input("Half Marathon", value=ai_prs.get("Half Marathon") or pr_half)
+            pmar = st.text_input("Marathon", value=ai_prs.get("Marathon") or pr_marathon)
 
         cc1, cc2 = st.columns(2)
         with cc1:
@@ -3692,7 +3769,7 @@ with tab_gear:
                 "UPDATE users SET team = ?, weekly_goal = ?, goal_race_name = ?, goal_race_date = ?, "
                 "pr_100 = ?, pr_200 = ?, pr_400 = ?, pr_800 = ?, pr_1200 = ?, "
                 "pr_1600 = ?, pr_3mi = ?, pr_5k = ?, pr_half = ?, pr_marathon = ?, "
-                "pr_custom_event = ?, pr_custom_time = ? WHERE username = ?",
+                "pr_custom_event = ?, pr_custom_time = ?, pr_locked = 1 WHERE username = ?",
                 (
                     t_in.strip(),
                     float(wg_in),
@@ -3715,7 +3792,9 @@ with tab_gear:
             )
             conn.commit()
             safe_sync(conn)
-            st.success("Profile saved!")
+            st.session_state.pop("ai_prefilled_prs", None)
+            st.session_state.pop("ai_prefilled_school", None)
+            st.success("Profile & PRs saved!")
             st.rerun()
 
     cur.execute(
