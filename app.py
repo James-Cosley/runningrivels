@@ -96,7 +96,7 @@ st.set_page_config(
 )
 
 # ---------------------------------------------------------
-# Standardized 11-Event Catalog
+# Standardized 11-Event Catalog & Workout Presets
 # ---------------------------------------------------------
 STANDARD_EVENTS = [
     "100m",
@@ -126,6 +126,44 @@ DEFAULT_EVENT_MARKS = {
     "Custom": "9:45",
 }
 
+WORKOUT_PRESETS = {
+    "Easy": {
+        "miles": 4.0,
+        "minutes": 32.0,
+        "surface": "Road",
+        "rpe": 4,
+        "notes": "Easy conversational miles + 4×100m strides",
+    },
+    "Long Run": {
+        "miles": 9.0,
+        "minutes": 70.0,
+        "surface": "Dirt / Trail",
+        "rpe": 6,
+        "notes": "Steady aerobic long run",
+    },
+    "Tempo": {
+        "miles": 6.0,
+        "minutes": 42.0,
+        "surface": "Road",
+        "rpe": 7,
+        "notes": "2 mi warm-up + 20 min threshold tempo + 1 mi cool-down",
+    },
+    "Intervals": {
+        "miles": 5.5,
+        "minutes": 40.0,
+        "surface": "Track",
+        "rpe": 8,
+        "notes": "Track workout: 5×1000m @ 5K pace (2:00 rest)",
+    },
+    "Race": {
+        "miles": 3.1,
+        "minutes": 18.5,
+        "surface": "Grass / XC",
+        "rpe": 10,
+        "notes": "Race effort — official finish time:",
+    },
+}
+
 
 # ---------------------------------------------------------
 # SEO Metadata & Schema.org JSON-LD Injector
@@ -143,7 +181,7 @@ def inject_seo_metadata():
         "description": (
             "Running Rivals is a competitive running log and team analytics platform featuring "
             "Athletic.net rival matchmaking across 100m to Marathon, run logs with photos, "
-            "course time conversion, VDOT zones, and NCAA recruiting standards."
+            "team conversations, course time conversion, VDOT zones, and NCAA recruiting standards."
         ),
     }
     seo_html = f"""
@@ -304,6 +342,24 @@ def init_db():
             run_id INTEGER NOT NULL,
             giver TEXT NOT NULL,
             UNIQUE(run_id, giver)
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS comments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id INTEGER NOT NULL,
+            author TEXT NOT NULL,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS team_chat (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            team TEXT NOT NULL,
+            author TEXT NOT NULL,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL
         )
     """)
     cur.execute("""
@@ -470,6 +526,21 @@ def compute_rivalry_series_record(my_runs, rival_runs, today_dt, weeks_back: int
         else:
             ties += 1
     return wins, losses, ties
+
+
+def compute_last_week_recap(my_runs, rival_runs, today_dt) -> tuple[float, float]:
+    curr_wk_start = get_week_start(today_dt)
+    last_wk_start = curr_wk_start - timedelta(days=7)
+    last_wk_end = curr_wk_start - timedelta(days=1)
+    my_last = round(
+        sum(float(r[2]) for r in my_runs if last_wk_start <= parse_run_date_safe(r[1]) <= last_wk_end),
+        1,
+    )
+    riv_last = round(
+        sum(float(x[1]) for x in rival_runs if last_wk_start <= parse_run_date_safe(x[0]) <= last_wk_end),
+        1,
+    )
+    return my_last, riv_last
 
 
 def parse_time_to_seconds(time_str: str):
@@ -1985,6 +2056,39 @@ if user_rival:
     )
     st.progress(my_share)
 
+    # Monday-Wednesday Last Week Rivalry Recap Banner + Share Card
+    my_last_wk, riv_last_wk = compute_last_week_recap(my_runs, riv_runs_all, today_dt)
+    if today_dt.weekday() <= 2 and (my_last_wk > 0 or riv_last_wk > 0):
+        recap_gap = round(abs(my_last_wk - riv_last_wk), 1)
+        if my_last_wk > riv_last_wk:
+            recap_headline = f"Last Week Winner: You beat {user_rival} ({my_last_wk} mi vs. {riv_last_wk} mi, +{recap_gap} mi)!"
+        elif riv_last_wk > my_last_wk:
+            recap_headline = f"Last Week Recap: {user_rival} edged you ({riv_last_wk} mi vs. {my_last_wk} mi, -{recap_gap} mi)."
+        else:
+            recap_headline = f"Last Week Recap: Dead tie with {user_rival} at {my_last_wk} mi each!"
+
+        rc_left, rc_right = st.columns([3.5, 1.2])
+        with rc_left:
+            st.success(recap_headline)
+        with rc_right:
+            recap_png = generate_story_card_png(
+                "WEEKLY RIVALRY RECAP",
+                f"{username} vs. {user_rival}",
+                [
+                    (username, f"{my_last_wk} miles"),
+                    (user_rival, f"{riv_last_wk} miles"),
+                    ("Series Record", f"{w_cnt}W - {l_cnt}L - {t_cnt}T"),
+                ],
+            )
+            if recap_png:
+                st.download_button(
+                    label="Share Recap PNG",
+                    data=recap_png,
+                    file_name=f"rivalry_recap_{username}_vs_{user_rival}.png",
+                    mime="image/png",
+                    use_container_width=True,
+                )
+
     cur.execute(
         "SELECT message FROM nudges WHERE sender = ? AND receiver = ? ORDER BY id DESC LIMIT 1",
         (user_rival, username),
@@ -2030,7 +2134,7 @@ st.progress(prog_pct, text=f"Weekly Goal: {int(prog_pct * 100)}%")
 tab_rival, tab_log, tab_feed, tab_board, tab_converter, tab_gear, tab_calc = st.tabs([
     "Rivals",
     "Log Run",
-    "Feed",
+    "Feed & Chat",
     "Standings",
     "Converter",
     "PRs & Gear",
@@ -2304,13 +2408,20 @@ with tab_rival:
 
 
 # ---------------------------------------------------------
-# Tab 2: Log Run, Attach Photo & Import GPX
+# Tab 2: Log Run, Quick-Tap Workout Presets, Photo & GPX
 # ---------------------------------------------------------
 with tab_log:
-    default_miles = 3.0
-    default_minutes = 24.0
+    if "active_workout_preset" not in st.session_state:
+        st.session_state["active_workout_preset"] = None
+
+    preset_data = WORKOUT_PRESETS.get(st.session_state["active_workout_preset"]) if st.session_state["active_workout_preset"] else None
+
+    default_miles = preset_data["miles"] if preset_data else 3.0
+    default_minutes = preset_data["minutes"] if preset_data else 24.0
     default_date = get_local_today()
-    default_notes = ""
+    default_notes = preset_data["notes"] if preset_data else ""
+    default_surface = preset_data["surface"] if preset_data else "Road"
+    default_rpe = preset_data["rpe"] if preset_data else 5
     default_elev = 0.0
     gpx_coords = (None, None, None, None)
 
@@ -2355,7 +2466,18 @@ with tab_log:
         st.code(webhook_url, language="text")
 
     st.subheader("Log Workout")
+    st.caption("Quick-fill a workout preset:")
+    p_cols = st.columns(len(WORKOUT_PRESETS))
+    for idx, p_name in enumerate(WORKOUT_PRESETS.keys()):
+        with p_cols[idx]:
+            if st.button(p_name, key=f"preset_btn_{p_name}", use_container_width=True):
+                st.session_state["active_workout_preset"] = p_name
+                st.rerun()
+
+    surface_choices = ["Road", "Dirt / Trail", "Track", "Grass / XC", "Treadmill"]
+    default_surf_idx = surface_choices.index(default_surface) if default_surface in surface_choices else 0
     shoe_options = ["None"] + [s[1] for s in my_shoes]
+
     with st.form("log_run_form"):
         c_d, c_m1, c_m2 = st.columns(3)
         with c_d:
@@ -2367,13 +2489,13 @@ with tab_log:
 
         surf_col, shoe_col, feel_col = st.columns(3)
         with surf_col:
-            surface_val = st.selectbox("Surface", ["Road", "Dirt / Trail", "Track", "Grass / XC", "Treadmill"])
+            surface_val = st.selectbox("Surface", surface_choices, index=default_surf_idx)
         with shoe_col:
             selected_shoe = st.selectbox("Shoes", shoe_options)
         with feel_col:
             soreness_val = st.selectbox("How did it feel?", ["Fresh", "Normal", "Tight", "Sore"])
 
-        rpe_val = st.slider("Effort (1 = Easy, 10 = All Out)", min_value=1, max_value=10, value=5)
+        rpe_val = st.slider("Effort (1 = Easy, 10 = All Out)", min_value=1, max_value=10, value=int(default_rpe))
         post_photo = st.file_uploader("Photo (optional)", type=["jpg", "jpeg", "png", "webp"], key="run_post_photo")
         notes = st.text_input("Notes (optional)", value=default_notes, placeholder="Easy morning miles, splits, or thoughts...")
         share_to_feed = st.checkbox("Post to public feed", value=True)
@@ -2415,6 +2537,7 @@ with tab_log:
             )
             conn.commit()
             safe_sync(conn)
+            st.session_state["active_workout_preset"] = None
             st.success(f"Saved {miles} mi!")
             st.rerun()
 
@@ -2443,6 +2566,7 @@ with tab_log:
             if st.button("Delete Selected Run"):
                 cur.execute("DELETE FROM runs WHERE id = ? AND username = ?", (del_choices[chosen_del], username))
                 cur.execute("DELETE FROM kudos WHERE run_id = ?", (del_choices[chosen_del],))
+                cur.execute("DELETE FROM comments WHERE run_id = ?", (del_choices[chosen_del],))
                 conn.commit()
                 safe_sync(conn)
                 st.success("Deleted.")
@@ -2450,59 +2574,128 @@ with tab_log:
 
 
 # ---------------------------------------------------------
-# Tab 3: Public Community Activity Feed
+# Tab 3: Activity Feed (With Run Comments) & Team Conversations
 # ---------------------------------------------------------
 with tab_feed:
-    feed_scope = st.radio("Show", ["All Runners", "My Team"], horizontal=True)
+    feed_view = st.radio("View", ["Activity Feed", "Team Chat"], horizontal=True)
 
-    if feed_scope == "My Team" and user_team:
-        cur.execute("""
-            SELECT r.id, r.username, u.team, r.run_date, r.miles, r.minutes, r.notes, r.rpe, r.surface, COALESCE(r.photo_b64, '')
-            FROM runs r
-            JOIN users u ON r.username = u.username
-            WHERE u.team = ? AND COALESCE(r.is_public, 1) = 1
-            ORDER BY r.run_date DESC, r.id DESC
-            LIMIT 25
-        """, (user_team,))
+    if feed_view == "Team Chat":
+        if not user_team:
+            st.info("Set your **Team or School** in the **PRs & Gear** tab to unlock your team's conversation thread.")
+        else:
+            st.subheader(f"{user_team} Team Chat")
+            with st.form("team_chat_form", clear_on_submit=True):
+                tc1, tc2 = st.columns([4.2, 1])
+                with tc1:
+                    team_msg = st.text_input(
+                        "Message",
+                        placeholder=f"Message {user_team} (practice time, splits, meet rides...)",
+                        label_visibility="collapsed",
+                    )
+                with tc2:
+                    send_team_btn = st.form_submit_button("Post", type="primary", use_container_width=True)
+
+                if send_team_btn and team_msg.strip():
+                    cur.execute(
+                        "INSERT INTO team_chat (team, author, body, created_at) VALUES (?, ?, ?, ?)",
+                        (user_team, username, team_msg.strip(), get_local_now().strftime("%b %d, %I:%M %p")),
+                    )
+                    conn.commit()
+                    safe_sync(conn)
+                    st.rerun()
+
+            cur.execute(
+                "SELECT id, author, body, created_at FROM team_chat WHERE team = ? ORDER BY id DESC LIMIT 40",
+                (user_team,),
+            )
+            chat_rows = cur.fetchall()
+            if chat_rows:
+                for msg_id, c_author, c_body, c_ts in chat_rows:
+                    with st.container(border=True):
+                        st.markdown(f"**{c_author}** • `{c_ts}`")
+                        st.write(c_body)
+            else:
+                st.caption(f"No messages in {user_team} yet. Start the conversation above!")
+
     else:
-        cur.execute("""
-            SELECT r.id, r.username, u.team, r.run_date, r.miles, r.minutes, r.notes, r.rpe, r.surface, COALESCE(r.photo_b64, '')
-            FROM runs r
-            JOIN users u ON r.username = u.username
-            WHERE COALESCE(r.is_public, 1) = 1
-            ORDER BY r.run_date DESC, r.id DESC
-            LIMIT 25
-        """)
-    recent_feed = cur.fetchall()
+        feed_scope = st.radio("Show", ["All Runners", "My Team"], horizontal=True, key="feed_scope_radio")
 
-    if recent_feed:
-        for r_id, r_user, r_team, r_dt, r_mi, r_min, r_note, r_rpe, r_surf, r_photo in recent_feed:
-            cur.execute("SELECT COUNT(*) FROM kudos WHERE run_id = ?", (r_id,))
-            k_count = cur.fetchone()[0]
-            pace_str = format_seconds_to_pace((float(r_min) * 60.0) / max(float(r_mi), 0.01))
+        if feed_scope == "My Team" and user_team:
+            cur.execute("""
+                SELECT r.id, r.username, u.team, r.run_date, r.miles, r.minutes, r.notes, r.rpe, r.surface, COALESCE(r.photo_b64, '')
+                FROM runs r
+                JOIN users u ON r.username = u.username
+                WHERE u.team = ? AND COALESCE(r.is_public, 1) = 1
+                ORDER BY r.run_date DESC, r.id DESC
+                LIMIT 25
+            """, (user_team,))
+        else:
+            cur.execute("""
+                SELECT r.id, r.username, u.team, r.run_date, r.miles, r.minutes, r.notes, r.rpe, r.surface, COALESCE(r.photo_b64, '')
+                FROM runs r
+                JOIN users u ON r.username = u.username
+                WHERE COALESCE(r.is_public, 1) = 1
+                ORDER BY r.run_date DESC, r.id DESC
+                LIMIT 25
+            """)
+        recent_feed = cur.fetchall()
 
-            with st.container(border=True):
-                fc1, fc2 = st.columns([4.2, 1])
-                with fc1:
-                    crew_tag = f" ({r_team})" if r_team else ""
-                    st.markdown(f"**{r_user}**{crew_tag} • `{r_dt}`")
-                    st.caption(f"{r_mi} mi in {r_min} min ({pace_str}/mi) • {r_surf or 'Road'} • RPE {r_rpe or 5}/10")
-                with fc2:
-                    if st.button(f"Kudos ({k_count})", key=f"kudos_{r_id}", use_container_width=True):
-                        try:
-                            cur.execute("INSERT INTO kudos (run_id, giver) VALUES (?, ?)", (r_id, username))
-                            conn.commit()
-                            safe_sync(conn)
-                            st.rerun()
-                        except Exception:
-                            st.toast("Already gave kudos.")
+        if recent_feed:
+            for r_id, r_user, r_team, r_dt, r_mi, r_min, r_note, r_rpe, r_surf, r_photo in recent_feed:
+                cur.execute("SELECT COUNT(*) FROM kudos WHERE run_id = ?", (r_id,))
+                k_count = cur.fetchone()[0]
+                cur.execute(
+                    "SELECT author, body, created_at FROM comments WHERE run_id = ? ORDER BY id ASC",
+                    (r_id,),
+                )
+                run_comments = cur.fetchall()
+                pace_str = format_seconds_to_pace((float(r_min) * 60.0) / max(float(r_mi), 0.01))
 
-                if r_note:
-                    st.write(r_note)
-                if r_photo:
-                    st.image(base64.b64decode(r_photo), use_container_width=True)
-    else:
-        st.info("No runs posted yet.")
+                with st.container(border=True):
+                    fc1, fc2 = st.columns([4.2, 1])
+                    with fc1:
+                        crew_tag = f" ({r_team})" if r_team else ""
+                        st.markdown(f"**{r_user}**{crew_tag} • `{r_dt}`")
+                        st.caption(f"{r_mi} mi in {r_min} min ({pace_str}/mi) • {r_surf or 'Road'} • RPE {r_rpe or 5}/10")
+                    with fc2:
+                        if st.button(f"Kudos ({k_count})", key=f"kudos_{r_id}", use_container_width=True):
+                            try:
+                                cur.execute("INSERT INTO kudos (run_id, giver) VALUES (?, ?)", (r_id, username))
+                                conn.commit()
+                                safe_sync(conn)
+                                st.rerun()
+                            except Exception:
+                                st.toast("Already gave kudos.")
+
+                    if r_note:
+                        st.write(r_note)
+                    if r_photo:
+                        st.image(base64.b64decode(r_photo), use_container_width=True)
+
+                    with st.expander(f"Comments ({len(run_comments)})", expanded=len(run_comments) > 0):
+                        for cm_author, cm_body, cm_ts in run_comments:
+                            st.markdown(f"**{cm_author}** `{cm_ts}`: {cm_body}")
+                        with st.form(f"comment_form_{r_id}", clear_on_submit=True):
+                            cc_in, cc_btn = st.columns([4.2, 1])
+                            with cc_in:
+                                new_cm = st.text_input(
+                                    "Reply",
+                                    placeholder="Add a comment...",
+                                    label_visibility="collapsed",
+                                    key=f"cm_input_{r_id}",
+                                )
+                            with cc_btn:
+                                post_cm = st.form_submit_button("Reply", use_container_width=True)
+                            if post_cm and new_cm.strip():
+                                cur.execute(
+                                    "INSERT INTO comments (run_id, author, body, created_at) VALUES (?, ?, ?, ?)",
+                                    (r_id, username, new_cm.strip(), get_local_now().strftime("%b %d %I:%M%p")),
+                                )
+                                conn.commit()
+                                safe_sync(conn)
+                                st.rerun()
+        else:
+            st.info("No runs posted yet.")
 
 
 # ---------------------------------------------------------
