@@ -1369,6 +1369,56 @@ inject_seo_metadata()
 
 if "user" not in st.session_state:
     st.session_state["user"] = None
+if "user" not in st.session_state:
+    st.session_state["user"] = None
+if "remember_token_to_save" not in st.session_state:
+    st.session_state["remember_token_to_save"] = None
+if "clear_remember_token" not in st.session_state:
+    st.session_state["clear_remember_token"] = False
+
+# 1. Check URL token passed from browser localStorage
+url_rem_tok = st.query_params.get("rem", "").strip()
+if not st.session_state["user"] and url_rem_tok:
+    valid_u = verify_remember_token(url_rem_tok)
+    if valid_u:
+        st.session_state["user"] = valid_u
+    try:
+        del st.query_params["rem"]
+    except Exception:
+        pass
+
+# 2. Browser localStorage bridge (saves, restores, or clears the token)
+if st.session_state.get("clear_remember_token"):
+    components.html(
+        "<script>try{window.parent.localStorage.removeItem('rr_rem_tok');}catch(e){}</script>",
+        height=0,
+    )
+    st.session_state["clear_remember_token"] = False
+elif st.session_state.get("remember_token_to_save"):
+    tok_js = json.dumps(st.session_state["remember_token_to_save"])
+    components.html(
+        f"<script>try{{window.parent.localStorage.setItem('rr_rem_tok', {tok_js});}}catch(e){{}}</script>",
+        height=0,
+    )
+    st.session_state["remember_token_to_save"] = None
+elif not st.session_state["user"] and not url_rem_tok:
+    components.html(
+        """
+        <script>
+          try {
+            const tok = window.parent.localStorage.getItem('rr_rem_tok');
+            if (tok) {
+              const u = new URL(window.parent.location.href);
+              if (!u.searchParams.get('rem')) {
+                u.searchParams.set('rem', tok);
+                window.parent.location.replace(u.toString());
+              }
+            }
+          } catch(e) {}
+        </script>
+        """,
+        height=0,
+    )
 if "show_find_rival_hero" not in st.session_state:
     st.session_state["show_find_rival_hero"] = True
 if "show_auth_box" not in st.session_state:
@@ -1605,6 +1655,7 @@ if not st.session_state["user"]:
                     new_p = st.text_input("Password", type="password")
                     new_pin = st.text_input("4-Digit Recovery PIN", max_chars=6, placeholder="e.g., 1600")
                     new_team = st.text_input("Team or School (optional)", value=query_crew, placeholder="e.g., Ramona XC")
+                    remember_signup = st.checkbox("Remember me for 30 days", value=True, key="rem_signup")
                     if st.form_submit_button("Create Account", type="primary", use_container_width=True):
                         if not new_u.strip() or not new_p:
                             st.error("Enter a username and password.")
@@ -1639,13 +1690,17 @@ if not st.session_state["user"]:
                                 conn.commit()
                                 safe_sync(conn)
                                 st.session_state["user"] = new_u.strip()
+                                if remember_signup:
+                                    st.session_state["remember_token_to_save"] = make_remember_token(new_u.strip())
                                 st.rerun()
 
             with tab_login:
                 with st.form("login_form"):
                     u_in = st.text_input("Username")
                     p_in = st.text_input("Password", type="password")
+                    remember_login = st.checkbox("Remember me for 30 days", value=True, key="rem_login")
                     if st.form_submit_button("Sign In", type="primary", use_container_width=True):
+                        
                         conn = get_db(sync_first=True)
                         cur = conn.cursor()
                         cur.execute(
@@ -1668,6 +1723,10 @@ if not st.session_state["user"]:
                             conn.commit()
                             safe_sync(conn)
                             st.session_state["user"] = logged_u
+                            if remember_login:
+                                st.session_state["remember_token_to_save"] = make_remember_token(logged_u)
+                            else:
+                                st.session_state["clear_remember_token"] = True
                             st.rerun()
                         else:
                             st.error("Invalid username or password.")
@@ -1889,6 +1948,7 @@ with top_l:
 with top_r:
     if st.button("Sign Out", use_container_width=True):
         st.session_state["user"] = None
+        st.session_state["clear_remember_token"] = True
         st.rerun()
 
 if user_rival:
