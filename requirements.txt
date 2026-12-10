@@ -5,3 +5,4 @@ libsql-experimental
 fastapi
 uvicorn
 tornado
+pillow
