@@ -36,15 +36,18 @@ def _parse_sec(time_str: str) -> float | None:
     return None
 
 
-def _call_gemini_grounded_json(prompt: str, temperature: float = 0.25):
+def _call_gemini_grounded_json(prompt: str, temperature: float = 0.2):
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "tools": [{"google_search": {}}],
-        "generationConfig": {"temperature": temperature},
+        "generationConfig": {
+            "temperature": temperature,
+            "responseMimeType": "application/json",
+        },
     }
     try:
         req = urllib.request.Request(
@@ -55,7 +58,8 @@ def _call_gemini_grounded_json(prompt: str, temperature: float = 0.25):
         )
         with urllib.request.urlopen(req, timeout=25) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
-        text_out = raw["candidates"][0]["content"]["parts"][0]["text"].strip()
+        parts = raw.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        text_out = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
         text_out = re.sub(r"^```(?:json)?\s*|\s*```$", "", text_out, flags=re.DOTALL).strip()
         return json.loads(text_out)
     except Exception:
