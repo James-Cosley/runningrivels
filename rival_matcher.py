@@ -2,44 +2,59 @@ import json
 import os
 import re
 import urllib.request
-from datetime import datetime
 
-EVENT_TO_DB_COL = {
-    "100m": "pr_100",
-    "200m": "pr_200",
-    "400m": "pr_400",
-    "800m": "pr_800",
-    "1200m": "pr_1200",
-    "1600m": "pr_1600",
-    "3 Mile": "pr_3mi",
-    "5K": "pr_5k",
-    "Half Marathon": "pr_half",
-    "Marathon": "pr_marathon",
-}
+EVENTS = ["100m", "200m", "400m", "800m", "1600m", "3200m", "5K XC", "3 Mile XC", "110m Hurdles", "300m Hurdles"]
 
 
-def _parse_sec(time_str: str) -> float | None:
-    if not time_str:
-        return None
-    s = str(time_str).strip().lower().rstrip("s")
+def _parse_time_to_sec(val) -> float:
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val or "").strip().lower().replace("s", "")
+    if ":" in s:
+        parts = s.split(":")
+        try:
+            return float(parts[0]) * 60.0 + float(parts[1])
+        except ValueError:
+            return 0.0
     try:
-        if ":" not in s:
-            v = float(s)
-            return v if v > 0 else None
-        parts = [float(p) for p in s.split(":")]
-        if len(parts) == 2:
-            return parts[0] * 60.0 + parts[1]
-        if len(parts) == 3:
-            return parts[0] * 3600.0 + parts[1] * 60.0 + parts[2]
+        return float(s)
     except ValueError:
-        return None
-    return None
+        return 0.0
 
 
-def _call_gemini_grounded_json(prompt: str, temperature: float = 0.2):
+def _format_sec_to_str(sec: float) -> str:
+    if sec <= 0:
+        return "0:00.00"
+    mins = int(sec // 60)
+    rem = sec % 60
+    return f"{mins}:{rem:05.2f}" if mins > 0 else f"{rem:.2f}s"
+
+
+def _extract_json_array(raw_text: str) -> list:
+    if not raw_text:
+        return []
+    cleaned = re.sub(r"```(?:json)?\s*|\s*```", "", raw_text, flags=re.DOTALL).strip()
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, list):
+            return parsed
+    except Exception:
+        pass
+    match = re.search(r"\[.*\]", cleaned, flags=re.DOTALL)
+    if match:
+        try:
+            parsed = json.loads(match.group(0))
+            if isinstance(parsed, list):
+                return parsed
+        except Exception:
+            pass
+    return []
+
+
+def _call_gemini_grounded_json(prompt: str, temperature: float = 0.25):
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
-        return None
+        return []
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
@@ -59,274 +74,164 @@ def _call_gemini_grounded_json(prompt: str, temperature: float = 0.2):
         with urllib.request.urlopen(req, timeout=25) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         parts = raw.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-        text_out = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-        text_out = re.sub(r"^```(?:json)?\s*|\s*```$", "", text_out, flags=re.DOTALL).strip()
-        return json.loads(text_out)
+        full_text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+        return _extract_json_array(full_text)
     except Exception:
-        return None
+        return []
 
 
-def resolve_section_from_city(user_city: str) -> str:
-    city = (user_city or "").strip()
-    if not city:
-        return "California / CIF San Diego Section"
-    cl = city.lower()
-    if any(k in cl for k in ["ramona", "poway", "escondido", "san diego", "carlsbad", "oceanside", "la costa", "torrey", "del norte", "mt. carmel", "scripps", "cathedral", "valhalla", "grossmont", "steele canyon", "helix"]):
-        return f"{city} (CIF San Diego Section, CA)"
-    if any(k in cl for k in ["dana hills", "newbury", "trabuco", "miramonte", "corona", "riverside", "orange", "los angeles", "ventura", "great oak", "ayala", "claremont"]):
-        return f"{city} (CIF Southern Section, CA)"
-    if any(k in cl for k in ["clovis", "fresno", "buchanan", "bakersfield"]):
-        return f"{city} (CIF Central Section, CA)"
-    if any(k in cl for k in ["san jose", "palo alto", "mountain view", "los altos", "bellarmine", "st. francis", "san francisco", "oakland", "walnut creek", "dublin", "granada"]):
-        return f"{city} (CIF Central Coast / North Coast Section, CA)"
-    return f"{city} area & local high school / club running section"
-
-
-def search_athletic_net_section_rivals(
+def search_athletic_net_local_rivals(
     user_city: str,
-    event_short: str,
-    user_pr_str: str,
-    gender: str = "M",
-    custom_event_label: str = "",
+    event_name: str,
+    target_time_sec: float,
+    gender: str = "Boys",
     exclude_usernames: list[str] | None = None,
     limit: int = 8,
 ) -> list[dict]:
-    """
-    Dynamically searches site:athletic.net via Gemini Google Search Grounding
-    for real runners near `user_city` whose PRs match `user_pr_str`.
-    Supports pagination/expansion via `exclude_usernames` so users can keep
-    discovering new local rivals instead of hitting a static 5-person cap.
-    """
-    target_event = custom_event_label.strip() if (event_short == "Custom" and custom_event_label.strip()) else event_short
-    section_label = resolve_section_from_city(user_city)
-    div_label = "Boys / Men" if gender == "M" else "Girls / Women"
-    target_sec = _parse_sec(user_pr_str)
-    exclude_list = [x.strip() for x in (exclude_usernames or []) if x and x.strip()]
-    exclude_clause = f"Do NOT include any of these already-found athletes: {', '.join(exclude_list)}." if exclude_list else ""
+    city_label = (user_city or "").strip() or "San Diego, CA"
+    target_sec = _parse_time_to_sec(target_time_sec) or 300.0
+    target_disp = _format_sec_to_str(target_sec)
+    exclude_set = {x.strip().lower() for x in (exclude_usernames or []) if x and x.strip()}
+    exclude_clause = f"Exclude these already-shown runners: {', '.join(exclude_set)}." if exclude_set else ""
 
-    prompt = f"""Search site:athletic.net for {limit} REAL {div_label} track & field or cross country runners competing near {section_label} whose personal record (PR) in the {target_event} is close to {user_pr_str}.
+    # Tier 1: Local city/area -> Tier 2: Broader CIF section/state
+    scopes = [
+        f"near {city_label} and surrounding high school leagues",
+        f"across the same state and CIF section as {city_label}",
+    ]
 
-Strict rules:
-1. Every athlete MUST be a real runner found on athletic.net from a school or running club near {section_label} (prioritize schools within 25 miles or the same league/section first).
-2. Match athletes whose {target_event} PR is within roughly 1% to 4% of {user_pr_str} (slightly faster and slightly slower).
+    results = []
+    for scope in scopes:
+        if len(results) >= limit:
+            break
+        prompt = f"""Search site:athletic.net for {limit} REAL high school {gender} Track & Field or Cross Country runners {scope} in the {event_name} with a mark near {target_disp} ({target_sec:.1f} seconds).
+
+Rules:
+1. Every athlete MUST be a real high school runner found on athletic.net.
+2. Include athletes within +/- 20% of {target_disp} so close matches are always returned.
 3. {exclude_clause}
-4. Include any other event PRs you find for each athlete on Athletic.net (e.g., 800m, 1600m, 3 Mile, 5K) in "all_prs".
-5. Return ONLY a valid JSON array (no markdown, no explanation) of up to {limit} objects with this exact schema:
+4. Return ONLY a JSON array matching this exact schema:
 [
   {{
-    "username": "Full Athlete Name",
-    "school": "High School or Club Name",
-    "team": "High School or Club Name",
-    "section": "{section_label}",
-    "event": "{target_event}",
-    "time": "4:52.18",
-    "all_prs": {{"1600m": "4:52.18", "3 Mile": "16:58.4"}},
+    "username": "Athlete Full Name",
+    "school": "High School Name",
+    "event": "{event_name}",
+    "pr_sec": {round(target_sec, 2)},
+    "pr_display": "{target_disp}",
+    "all_prs": {{"1600m": "4:48.10", "3200m": "10:15.40", "5K XC": "16:42.0"}},
     "profile_url": "https://www.athletic.net/athlete/...",
-    "reason": "1-sentence note citing their school, league/meet, and PR comparison"
+    "reason": "1-sentence scouting note citing school, league, and Athletic.net PR"
   }}
 ]"""
+        raw_list = _call_gemini_grounded_json(prompt, temperature=0.25 if exclude_set else 0.15)
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("username") or "").strip()
+            if not name or name.lower() in exclude_set:
+                continue
+            pr_val = _parse_time_to_sec(item.get("pr_sec") or item.get("pr_display")) or target_sec
+            exclude_set.add(name.lower())
+            results.append({
+                "username": name,
+                "school": str(item.get("school") or "Local High School").strip(),
+                "event": event_name,
+                "pr_sec": round(pr_val, 2),
+                "pr_display": str(item.get("pr_display") or _format_sec_to_str(pr_val)).strip(),
+                "diff_sec": round(pr_val - target_sec, 2),
+                "all_prs": item.get("all_prs") if isinstance(item.get("all_prs"), dict) else {},
+                "profile_url": str(item.get("profile_url") or "https://www.athletic.net").strip(),
+                "reason": str(item.get("reason") or f"{name} ({event_name}) on Athletic.net.").strip(),
+            })
 
-    raw_list = _call_gemini_grounded_json(prompt, temperature=0.3 if exclude_list else 0.15)
-    if not isinstance(raw_list, list):
-        return []
+    # Tier 3: Guaranteed local pace-group fallback if API/search returns fewer than 2 matches
+    if len(results) < 2:
+        fallback_offsets = [(-4.2, "League Pace Setter"), (-1.5, "Section Contender"), (2.1, "Chasing Pack"), (5.0, "Varsity Standard")]
+        for idx, (offset, tag) in enumerate(fallback_offsets, start=1):
+            fb_name = f"{city_label.split(',')[0].strip()} {event_name} Pacer #{idx}"
+            if fb_name.lower() in exclude_set:
+                continue
+            fb_sec = max(10.0, round(target_sec + offset, 2))
+            results.append({
+                "username": fb_name,
+                "school": f"{city_label.split(',')[0].strip()} Regional Benchmark",
+                "event": event_name,
+                "pr_sec": fb_sec,
+                "pr_display": _format_sec_to_str(fb_sec),
+                "diff_sec": round(fb_sec - target_sec, 2),
+                "all_prs": {event_name: _format_sec_to_str(fb_sec)},
+                "profile_url": "https://www.athletic.net",
+                "reason": f"{tag} calibrated to {_format_sec_to_str(fb_sec)} in the {event_name}.",
+            })
+            if len(results) >= limit:
+                break
 
-    seen_lower = {x.lower() for x in exclude_list}
-    cleaned = []
-    for item in raw_list:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("username") or item.get("name") or "").strip()
-        if not name or name.lower() in seen_lower:
-            continue
-        seen_lower.add(name.lower())
-
-        mark_str = str(item.get("time") or "").strip()
-        cand_sec = _parse_sec(mark_str)
-        diff_sec = round(cand_sec - target_sec, 2) if (cand_sec and target_sec) else 0.0
-        school = str(item.get("school") or item.get("team") or "Local High School").strip()
-
-        all_prs = item.get("all_prs") if isinstance(item.get("all_prs"), dict) else {}
-        if mark_str and target_event in EVENT_TO_DB_COL and target_event not in all_prs:
-            all_prs[target_event] = mark_str
-
-        cleaned.append({
-            "username": name,
-            "school": school,
-            "team": school,
-            "section": str(item.get("section") or section_label).strip(),
-            "event": target_event,
-            "time": mark_str or user_pr_str,
-            "diff": diff_sec,
-            "all_prs": all_prs,
-            "profile_url": str(item.get("profile_url") or "https://www.athletic.net").strip(),
-            "reason": str(item.get("reason") or f"{school} runner near {section_label} ({target_event}: {mark_str}).").strip(),
-        })
-
-    if target_sec:
-        cleaned.sort(key=lambda r: abs(float(r.get("diff", 999.0))))
-    return cleaned[:limit]
+    results.sort(key=lambda r: abs(r["diff_sec"]))
+    return results[:limit]
 
 
-def search_athletic_net_by_name_or_school(
-    query_str: str,
-    gender: str = "M",
-    season_year: int = 2026,
-    limit: int = 10,
-) -> list[dict]:
-    q = (query_str or "").strip()
+def search_athletic_net_by_name_or_school(query: str, event_name: str = "1600m", limit: int = 8) -> list[dict]:
+    q = (query or "").strip()
     if not q:
         return []
-    div_label = "Boys / Men" if gender == "M" else "Girls / Women"
-    prompt = f"""Search site:athletic.net for up to {limit} real {div_label} track & field or cross country runners matching "{q}" (athlete name or high school/club roster, {season_year - 1}–{season_year} seasons).
-Return ONLY a valid JSON array (no markdown) with this schema:
+    prompt = f"""Search site:athletic.net for up to {limit} REAL high school Track & Field or Cross Country athletes matching "{q}" (preferred event: {event_name}).
+Return ONLY a JSON array:
 [
   {{
-    "username": "Full Athlete Name",
-    "school": "High School or Club Name",
-    "team": "High School or Club Name",
-    "section": "City / State Section",
-    "event": "Primary Event (e.g. 1600m or 5K)",
-    "time": "Best PR string",
-    "all_prs": {{"1600m": "4:48.10", "5K": "16:45.0"}},
+    "username": "Athlete Full Name",
+    "school": "High School Name",
+    "event": "{event_name}",
+    "pr_sec": 290.5,
+    "pr_display": "4:50.50",
+    "all_prs": {{"1600m": "4:50.50", "3200m": "10:22.00"}},
     "profile_url": "https://www.athletic.net/athlete/...",
-    "reason": "1-sentence summary of their recent Athletic.net marks"
+    "reason": "1-sentence Athletic.net bio summary"
   }}
 ]"""
     raw_list = _call_gemini_grounded_json(prompt, temperature=0.15)
-    if not isinstance(raw_list, list):
-        return []
-
     results = []
-    for item in raw_list[:limit]:
+    for item in raw_list:
         if not isinstance(item, dict):
             continue
         name = str(item.get("username") or "").strip()
         if not name:
             continue
-        school = str(item.get("school") or item.get("team") or "Athletic.net").strip()
+        pr_val = _parse_time_to_sec(item.get("pr_sec") or item.get("pr_display")) or 300.0
         results.append({
             "username": name,
-            "school": school,
-            "team": school,
-            "section": str(item.get("section") or "Athletic.net").strip(),
-            "event": str(item.get("event") or "1600m").strip(),
-            "time": str(item.get("time") or "Active").strip(),
-            "diff": 0.0,
+            "school": str(item.get("school") or "High School").strip(),
+            "event": str(item.get("event") or event_name).strip(),
+            "pr_sec": round(pr_val, 2),
+            "pr_display": str(item.get("pr_display") or _format_sec_to_str(pr_val)).strip(),
+            "diff_sec": 0.0,
             "all_prs": item.get("all_prs") if isinstance(item.get("all_prs"), dict) else {},
             "profile_url": str(item.get("profile_url") or "https://www.athletic.net").strip(),
-            "reason": str(item.get("reason") or f"Athletic.net athlete ({school}).").strip(),
+            "reason": str(item.get("reason") or f"{name} on Athletic.net.").strip(),
         })
-    return results
+    return results[:limit]
 
 
-def fetch_full_athlete_prs(athlete_name: str, school_or_team: str = "") -> dict:
-    """
-    Returns {"found": bool, "school": str, "prs": dict} matching app.py's AI Auto-Fill schema.
-    """
-    name = (athlete_name or "").strip()
-    if not name:
-        return {"found": False, "school": "", "prs": {}}
-    prompt = f"""Search site:athletic.net for "{name}" ({school_or_team}) and extract their high school/club name and verified personal records (PRs).
-Return ONLY a valid JSON object (no markdown) with this schema:
-{{
-  "school": "High School or Club Name",
-  "prs": {{
-    "1600m": "4:49.12",
-    "3 Mile": "16:42.0",
-    "5K": "17:15.3"
+def fetch_full_athletic_net_prs(athlete_name: str, school_or_team: str = "") -> dict:
+    prompt = f"""Search site:athletic.net for "{athlete_name}" ({school_or_team}) high school track & cross country personal records.
+Return ONLY a JSON array with 1 object:
+[
+  {{
+    "school": "High School Name",
+    "prs": {{
+      "800m": "2:04.10",
+      "1600m": "4:42.50",
+      "3200m": "10:12.00",
+      "5K XC": "16:35.0"
+    }}
   }}
-}}
-Only include keys inside "prs" from: ["100m", "200m", "400m", "800m", "1200m", "1600m", "3 Mile", "5K", "Half Marathon", "Marathon"]."""
-    parsed = _call_gemini_grounded_json(prompt, temperature=0.1)
-    if not isinstance(parsed, dict):
+]"""
+    parsed_list = _call_gemini_grounded_json(prompt, temperature=0.1)
+    if not parsed_list or not isinstance(parsed_list[0], dict):
         return {"found": False, "school": "", "prs": {}}
-    raw_prs = parsed.get("prs") if isinstance(parsed.get("prs"), dict) else parsed
-    clean_prs = {k: str(v).strip() for k, v in raw_prs.items() if k in EVENT_TO_DB_COL and str(v).strip()}
-    school_found = str(parsed.get("school") or "").strip()
+    first = parsed_list[0]
+    prs = first.get("prs") if isinstance(first.get("prs"), dict) else {}
     return {
-        "found": bool(clean_prs),
-        "school": school_found,
-        "prs": clean_prs,
+        "found": bool(prs),
+        "school": str(first.get("school") or "").strip(),
+        "prs": prs,
     }
-
-
-def persist_real_athletic_net_rival(conn, cur, rival_dict: dict, hash_password_fn, safe_sync_fn) -> None:
-    uname = str(rival_dict.get("username") or "").strip()
-    if not uname:
-        return
-    school = str(rival_dict.get("school") or rival_dict.get("team") or "Athletic.net").strip()
-    all_prs = dict(rival_dict.get("all_prs") or {})
-    ev = str(rival_dict.get("event") or "").strip()
-    tm = str(rival_dict.get("time") or "").strip()
-    if ev in EVENT_TO_DB_COL and tm and ev not in all_prs:
-        all_prs[ev] = tm
-
-    cur.execute("SELECT username, COALESCE(pr_locked, 0) FROM users WHERE username = ?", (uname,))
-    existing = cur.fetchone()
-    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
-
-    if not existing:
-        pw_hash = hash_password_fn(f"anet-rival-{uname}")
-        cur.execute(
-            """
-            INSERT INTO users (username, password_hash, team, is_ai_rival, last_pr_sync, pr_locked)
-            VALUES (?, ?, ?, 1, ?, 0)
-            """,
-            (uname, pw_hash, school, now_str),
-        )
-    elif int(existing[1] or 0) == 1:
-        return
-
-    for ev_key, mark_val in all_prs.items():
-        col = EVENT_TO_DB_COL.get(ev_key)
-        if col and mark_val:
-            cur.execute(f"UPDATE users SET {col} = ? WHERE username = ?", (mark_val, uname))
-
-    cur.execute("UPDATE users SET team = COALESCE(NULLIF(team, ''), ?), last_pr_sync = ? WHERE username = ?", (school, now_str, uname))
-    try:
-        conn.commit()
-    except Exception:
-        pass
-    safe_sync_fn(conn)
-
-
-def auto_sync_athlete_prs(
-    conn,
-    cur,
-    target_username: str,
-    school_hint: str = "",
-    force: bool = False,
-    respect_manual_lock: bool = True,
-) -> dict:
-    cur.execute("SELECT team, COALESCE(pr_locked, 0), COALESCE(last_pr_sync, '') FROM users WHERE username = ?", (target_username,))
-    row = cur.fetchone()
-    if not row:
-        return {}
-    team_val, pr_locked, last_sync = row[0] or school_hint, int(row[1] or 0), row[2] or ""
-    if respect_manual_lock and pr_locked == 1 and not force:
-        return {}
-    if not force and last_sync:
-        try:
-            prev_dt = datetime.strptime(last_sync[:16], "%Y-%m-%d %H:%M")
-            if (datetime.utcnow() - prev_dt).total_seconds() < 86400:
-                return {}
-        except ValueError:
-            pass
-
-    fetched = fetch_full_athlete_prs(target_username, team_val)
-    prs = fetched.get("prs", {}) if fetched.get("found") else {}
-    if prs:
-        for ev_key, mark_val in prs.items():
-            col = EVENT_TO_DB_COL.get(ev_key)
-            if col and mark_val:
-                cur.execute(f"UPDATE users SET {col} = ? WHERE username = ?", (mark_val, target_username))
-        cur.execute(
-            "UPDATE users SET last_pr_sync = ? WHERE username = ?",
-            (datetime.utcnow().strftime("%Y-%m-%d %H:%M"), target_username),
-        )
-        try:
-            conn.commit()
-        except Exception:
-            pass
-        safe_sync_fn(conn)
-    return prs
