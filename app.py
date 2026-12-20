@@ -2452,9 +2452,11 @@ if not st.session_state["user"]:
                         st.session_state["guest_candidate_list"] = sec_matches
                         st.session_state["guest_matched_rival"] = sec_matches[0]
                         st.session_state["pending_pr"] = (guest_ev, guest_pr)
-                    else:
-                        st.warning("No match found. Try adding your city or searching by name/school.")
-
+                        import rival_matcher as _rm_err
+                        if getattr(_rm_err, "LAST_GEMINI_ERROR", ""):
+                            st.error(f"Match error: {_rm_err.LAST_GEMINI_ERROR}")
+                        else:
+                            st.warning("No match found. Try adding your city or searching by name/school.")
                 if more_clicked:
                     existing_cands = st.session_state.get("guest_candidate_list", [])
                     already_seen = [c["username"] for c in existing_cands]
