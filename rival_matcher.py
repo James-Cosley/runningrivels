@@ -128,9 +128,10 @@ def _call_gemini_grounded_json(prompt: str, temperature: float = 0.2):
         return []
 
     models_to_try = [
+        ("gemini-3.5-flash-lite", "google_search"),
         ("gemini-3.8-flash", "google_search"),
-        ("gemini-2.5-flash", "google_search"),
     ]
+    errors = []
 
     for model_name, tool_key in models_to_try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
@@ -154,20 +155,24 @@ def _call_gemini_grounded_json(prompt: str, temperature: float = 0.2):
             if parsed:
                 LAST_GEMINI_ERROR = ""
                 return parsed
-            LAST_GEMINI_ERROR = f"{model_name} returned no parseable JSON array. Preview: {full_text[:200]}"
-            print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
+            err_msg = f"{model_name} returned no parseable JSON array. Preview: {full_text[:200]}"
+            errors.append(err_msg)
+            print(f"[rival_matcher] {err_msg}", flush=True)
         except urllib.error.HTTPError as e:
             body = ""
             try:
                 body = e.read().decode("utf-8", errors="ignore")[:300]
             except Exception:
                 pass
-            LAST_GEMINI_ERROR = f"{model_name} HTTP {e.code}: {body}"
-            print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
+            err_msg = f"{model_name} HTTP {e.code}: {body}"
+            errors.append(err_msg)
+            print(f"[rival_matcher] {err_msg}", flush=True)
         except Exception as e:
-            LAST_GEMINI_ERROR = f"{model_name} request error: {e}"
-            print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
+            err_msg = f"{model_name} request error: {e}"
+            errors.append(err_msg)
+            print(f"[rival_matcher] {err_msg}", flush=True)
 
+    LAST_GEMINI_ERROR = " | ".join(errors)
     return []
 
 
