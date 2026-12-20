@@ -2443,8 +2443,7 @@ if not st.session_state["user"]:
                             custom_event_label=guest_custom_ev_name,
                             exclude_usernames=[],
                             limit=8,
-                        )
-                    if sec_matches:
+                if sec_matches:
                         conn_g = get_db(sync_first=True)
                         cur_g = conn_g.cursor()
                         for m_item in sec_matches:
@@ -2452,6 +2451,7 @@ if not st.session_state["user"]:
                         st.session_state["guest_candidate_list"] = sec_matches
                         st.session_state["guest_matched_rival"] = sec_matches[0]
                         st.session_state["pending_pr"] = (guest_ev, guest_pr)
+                    else:
                         import rival_matcher as _rm_err
                         if getattr(_rm_err, "LAST_GEMINI_ERROR", ""):
                             st.error(f"Match error: {_rm_err.LAST_GEMINI_ERROR}")
