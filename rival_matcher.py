@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import urllib.error
 import urllib.request
 from datetime import datetime
 
@@ -18,7 +19,6 @@ EVENTS = [
     "Marathon",
 ]
 
-# Matches the exact column names in app.py's users table
 EVENT_TO_DB_COL = {
     "100m": "pr_100",
     "200m": "pr_200",
@@ -34,6 +34,9 @@ EVENT_TO_DB_COL = {
     "Half Marathon": "pr_half",
     "Marathon": "pr_marathon",
 }
+
+# Stores the most recent Gemini API error for quick debugging
+LAST_GEMINI_ERROR = ""
 
 
 def parse_pr_to_seconds(val) -> float:
@@ -100,6 +103,8 @@ def _extract_json_array(raw_text: str) -> list:
         parsed = json.loads(cleaned)
         if isinstance(parsed, list):
             return parsed
+        if isinstance(parsed, dict):
+            return [parsed]
     except Exception:
         pass
     match = re.search(r"\[.*\]", cleaned, flags=re.DOTALL)
@@ -114,9 +119,15 @@ def _extract_json_array(raw_text: str) -> list:
 
 
 def _call_gemini_grounded_json(prompt: str, temperature: float = 0.25):
+    global LAST_GEMINI_ERROR
+    LAST_GEMINI_ERROR = ""
+
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
+        LAST_GEMINI_ERROR = "GEMINI_API_KEY is missing in Render Environment Variables."
+        print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
         return []
+
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
@@ -130,12 +141,27 @@ def _call_gemini_grounded_json(prompt: str, temperature: float = 0.25):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=25) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         parts = raw.get("candidates", [{}])[0].get("content", {}).get("parts", [])
         full_text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-        return _extract_json_array(full_text)
-    except Exception:
+        parsed = _extract_json_array(full_text)
+        if not parsed:
+            LAST_GEMINI_ERROR = f"Gemini returned no parseable JSON array. Preview: {full_text[:200]}"
+            print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
+        return parsed
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode("utf-8", errors="ignore")[:300]
+        except Exception:
+            pass
+        LAST_GEMINI_ERROR = f"Gemini HTTP {e.code}: {body}"
+        print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
+        return []
+    except Exception as e:
+        LAST_GEMINI_ERROR = f"Gemini request error: {e}"
+        print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
         return []
 
 
@@ -257,7 +283,7 @@ def search_athletic_net_section_rivals(
     exclude_usernames: list[str] | None = None,
     limit: int = 8,
 ) -> list[dict]:
-    """3-Tier cascading Athletic.net search matching app.py's exact keyword arguments."""
+    """Real-only cascading Athletic.net search via Gemini + Google Search grounding."""
     city_label = (user_city or "").strip() or "San Diego, CA"
     section_label = resolve_section_from_city(city_label)
     event_name = custom_event_label.strip() if (event_short == "Custom" and custom_event_label.strip()) else event_short
@@ -267,20 +293,29 @@ def search_athletic_net_section_rivals(
     exclude_set = {x.strip().lower() for x in (exclude_usernames or []) if x and x.strip()}
     exclude_clause = f"Exclude these already-shown runners: {', '.join(exclude_set)}." if exclude_set else ""
 
+    # Better search wording for XC 3 Mile on Athletic.net
+    event_hint = (
+        '3 Mile Cross Country (or "3 Miles" XC race mark)'
+        if event_name in ("3 Mile", "3 Mile XC")
+        else f"{event_name}"
+    )
+
     scopes = [
-        f"near {city_label} and surrounding high school leagues",
-        f"across {section_label}",
+        f"in high schools near {city_label}",
+        f"in high schools across {section_label}",
+        "in California high schools",
+        "in United States high schools",
     ]
 
     results = []
     for scope in scopes:
         if len(results) >= limit:
             break
-        prompt = f"""Search site:athletic.net for {limit} REAL high school {gender_word} Track & Field or Cross Country runners {scope} in the {event_name} with a mark near {target_disp} ({target_sec:.1f} seconds).
+        prompt = f"""Search site:athletic.net for {limit} REAL high school {gender_word} Track & Field or Cross Country athletes {scope} who have run the {event_hint} near {target_disp} ({target_sec:.1f} seconds).
 
 Rules:
-1. Every athlete MUST be a real high school runner found on athletic.net.
-2. Include athletes within +/- 20% of {target_disp} so close matches are always returned.
+1. Every athlete MUST be a real high school runner found on athletic.net. NEVER invent placeholder names or pacers.
+2. Include athletes within +/- 15% of {target_disp}.
 3. {exclude_clause}
 4. Return ONLY a JSON array (no markdown fences, no commentary):
 [
@@ -295,53 +330,26 @@ Rules:
     "reason": "1-sentence scouting note citing school, league, and Athletic.net PR"
   }}
 ]"""
-        raw_list = _call_gemini_grounded_json(prompt, temperature=0.25 if exclude_set else 0.15)
+        raw_list = _call_gemini_grounded_json(prompt, temperature=0.2 if exclude_set else 0.1)
         for item in raw_list:
             if not isinstance(item, dict):
                 continue
             name = str(item.get("username") or "").strip()
             if not name or name.lower() in exclude_set:
                 continue
+            if "pacer #" in name.lower() or "benchmark" in name.lower():
+                continue
             exclude_set.add(name.lower())
             results.append(_normalize_rival_dict(item, event_name, target_sec, section_label))
 
-    # Tier 3: Guaranteed pace-group fallback
-    if len(results) < 2:
-        city_short = city_label.split(",")[0].strip() or "Local"
-        for idx, (offset, tag) in enumerate(
-            [(-4.2, "League Pace Setter"), (-1.5, "Section Contender"), (2.1, "Chasing Pack"), (5.0, "Varsity Standard")],
-            start=1,
-        ):
-            fb_name = f"{city_short} {event_name} Pacer #{idx}"
-            if fb_name.lower() in exclude_set:
-                continue
-            fb_sec = max(10.0, round(target_sec + offset, 2))
-            fb_disp = format_seconds_to_pr(fb_sec)
-            results.append(
-                _normalize_rival_dict(
-                    {
-                        "username": fb_name,
-                        "school": f"{city_short} Regional Benchmark",
-                        "event": event_name,
-                        "pr_sec": fb_sec,
-                        "pr_display": fb_disp,
-                        "all_prs": {event_name: fb_disp},
-                        "profile_url": "https://www.athletic.net",
-                        "reason": f"{tag} calibrated to {fb_disp} in the {event_name}.",
-                    },
-                    event_name,
-                    target_sec,
-                    section_label,
-                )
-            )
-            if len(results) >= limit:
-                break
+        # Stop early if Gemini itself failed (e.g., bad API key or quota)
+        if LAST_GEMINI_ERROR and not results:
+            break
 
     results.sort(key=lambda r: abs(r["diff"]))
     return results[:limit]
 
 
-# Backward-compatible alias
 search_athletic_net_local_rivals = search_athletic_net_section_rivals
 
 
@@ -416,7 +424,6 @@ def auto_sync_athlete_prs(
     force: bool = False,
     respect_manual_lock: bool = True,
 ) -> dict:
-    """Matches app.py's exact signature and returns updated PR dict."""
     uname = (target_username or "").strip()
     if not uname:
         return {}
