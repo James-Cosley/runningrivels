@@ -2442,7 +2442,7 @@ if not st.session_state["user"]:
                             gender=guest_gender,
                             custom_event_label=guest_custom_ev_name,
                             exclude_usernames=[],
-                            limit=8,
+                            limit=8,)
                 if sec_matches:
                         conn_g = get_db(sync_first=True)
                         cur_g = conn_g.cursor()
