@@ -2451,7 +2451,7 @@ if not st.session_state["user"]:
                         st.session_state["guest_candidate_list"] = sec_matches
                         st.session_state["guest_matched_rival"] = sec_matches[0]
                         st.session_state["pending_pr"] = (guest_ev, guest_pr)
-                    else:
+                else:
                         import rival_matcher as _rm_err
                         if getattr(_rm_err, "LAST_GEMINI_ERROR", ""):
                             st.error(f"Match error: {_rm_err.LAST_GEMINI_ERROR}")
