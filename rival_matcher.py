@@ -128,8 +128,8 @@ def _call_gemini_grounded_json(prompt: str, temperature: float = 0.2):
         return []
 
     models_to_try = [
+        ("gemini-3.8-flash", "google_search"),
         ("gemini-2.5-flash", "google_search"),
-        ("gemini-2.0-flash", "google_search"),
     ]
 
     for model_name, tool_key in models_to_try:
