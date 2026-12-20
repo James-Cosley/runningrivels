@@ -35,7 +35,6 @@ EVENT_TO_DB_COL = {
     "Marathon": "pr_marathon",
 }
 
-# Stores the most recent Gemini API error for quick debugging
 LAST_GEMINI_ERROR = ""
 
 
@@ -118,7 +117,7 @@ def _extract_json_array(raw_text: str) -> list:
     return []
 
 
-def _call_gemini_grounded_json(prompt: str, temperature: float = 0.25):
+def _call_gemini_grounded_json(prompt: str, temperature: float = 0.2):
     global LAST_GEMINI_ERROR
     LAST_GEMINI_ERROR = ""
 
@@ -128,41 +127,48 @@ def _call_gemini_grounded_json(prompt: str, temperature: float = 0.25):
         print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
         return []
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "tools": [{"google_search": {}}],
-        "generationConfig": {"temperature": temperature},
-    }
-    try:
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
-        parts = raw.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-        full_text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-        parsed = _extract_json_array(full_text)
-        if not parsed:
-            LAST_GEMINI_ERROR = f"Gemini returned no parseable JSON array. Preview: {full_text[:200]}"
-            print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
-        return parsed
-    except urllib.error.HTTPError as e:
-        body = ""
+    models_to_try = [
+        ("gemini-2.5-flash", "google_search"),
+        ("gemini-2.0-flash", "google_search"),
+    ]
+
+    for model_name, tool_key in models_to_try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "tools": [{tool_key: {}}],
+            "generationConfig": {"temperature": temperature},
+        }
         try:
-            body = e.read().decode("utf-8", errors="ignore")[:300]
-        except Exception:
-            pass
-        LAST_GEMINI_ERROR = f"Gemini HTTP {e.code}: {body}"
-        print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
-        return []
-    except Exception as e:
-        LAST_GEMINI_ERROR = f"Gemini request error: {e}"
-        print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
-        return []
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            parts = raw.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            full_text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+            parsed = _extract_json_array(full_text)
+            if parsed:
+                LAST_GEMINI_ERROR = ""
+                return parsed
+            LAST_GEMINI_ERROR = f"{model_name} returned no parseable JSON array. Preview: {full_text[:200]}"
+            print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
+        except urllib.error.HTTPError as e:
+            body = ""
+            try:
+                body = e.read().decode("utf-8", errors="ignore")[:300]
+            except Exception:
+                pass
+            LAST_GEMINI_ERROR = f"{model_name} HTTP {e.code}: {body}"
+            print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
+        except Exception as e:
+            LAST_GEMINI_ERROR = f"{model_name} request error: {e}"
+            print(f"[rival_matcher] {LAST_GEMINI_ERROR}", flush=True)
+
+    return []
 
 
 def _normalize_rival_dict(item: dict, event_name: str, target_sec: float, section_label: str) -> dict:
@@ -293,7 +299,6 @@ def search_athletic_net_section_rivals(
     exclude_set = {x.strip().lower() for x in (exclude_usernames or []) if x and x.strip()}
     exclude_clause = f"Exclude these already-shown runners: {', '.join(exclude_set)}." if exclude_set else ""
 
-    # Better search wording for XC 3 Mile on Athletic.net
     event_hint = (
         '3 Mile Cross Country (or "3 Miles" XC race mark)'
         if event_name in ("3 Mile", "3 Mile XC")
@@ -342,7 +347,6 @@ Rules:
             exclude_set.add(name.lower())
             results.append(_normalize_rival_dict(item, event_name, target_sec, section_label))
 
-        # Stop early if Gemini itself failed (e.g., bad API key or quota)
         if LAST_GEMINI_ERROR and not results:
             break
 
