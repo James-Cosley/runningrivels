@@ -5,6 +5,7 @@ import streamlit as st
 
 
 def inject_strava_an_polish():
+    force_black_text()
     """Adds tabular numerals, pill badges, VS banner, tug-of-war bar, and crisp footer CSS."""
     st.markdown(
         """
@@ -298,5 +299,42 @@ def render_coach_resume(me: dict, pr_rows: list):
           <div style="margin-top:12px;">{chips}</div>
         </div>
         """,
+        unsafe_allow_html=True,
+    )
+
+def force_black_text():
+    st.markdown(
+        '''
+        <style>
+          /* Force all standard text to pure black */
+          html, body, p, span, div, label, li, td, th,
+          h1, h2, h3, h4, h5, h6, small, caption, strong, b,
+          [data-testid="stAppViewContainer"],
+          [data-testid="stSidebar"],
+          [data-testid="stMarkdownContainer"],
+          [data-testid="stCaptionContainer"],
+          [data-testid="stMetricValue"],
+          [data-testid="stMetricLabel"],
+          [data-testid="stText"],
+          .rr-stat-label, .rr-stat-val, .rr-footer, .rr-pill {
+            color: #000000 !important;
+          }
+
+          /* Keep white text inside solid orange primary buttons & VS badge */
+          .stButton > button[kind="primary"],
+          .stButton > button[kind="primary"] *,
+          .rr-vs-badge, .rr-vs-badge * {
+            color: #FFFFFF !important;
+          }
+
+          /* Active tab stays Strava orange; inactive tabs are black */
+          button[data-baseweb="tab"] {
+            color: #000000 !important;
+          }
+          button[data-baseweb="tab"][aria-selected="true"] {
+            color: #FC4C02 !important;
+          }
+        </style>
+        ''',
         unsafe_allow_html=True,
     )
