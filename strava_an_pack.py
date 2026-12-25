@@ -338,3 +338,117 @@ def force_black_text():
         ''',
         unsafe_allow_html=True,
     )
+
+
+def render_ten_more_pack(conn, username: str):
+    """10 additional Strava + Athletic.net + Rivals tools in crisp white/black theme."""
+    st.subheader("?? Extra Training & Race Tools")
+    cur = conn.cursor()
+
+    # 1. Longest Run & Best Week Milestones
+    cur.execute("SELECT COUNT(*), COALESCE(MAX(distance_mi), 0), COALESCE(SUM(distance_mi), 0) FROM runs WHERE username=?", (username,))
+    tot_runs, max_run, tot_mi = cur.fetchone()
+    cur.execute(
+        """SELECT strftime('%Y-%W', run_date) AS yw, SUM(distance_mi) AS wk_mi
+           FROM runs WHERE username=? GROUP BY yw ORDER BY wk_mi DESC LIMIT 1""",
+        (username,),
+    )
+    _bw = cur.fetchone()
+    best_wk = float(_bw[1]) if _bw and _bw[1] else 0.0
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Longest Run", f"{float(max_run or 0):.1f} mi")
+    c2.metric("Best Week", f"{best_wk:.1f} mi")
+    c3.metric("Lifetime Runs", f"{int(tot_runs or 0)} ({float(tot_mi or 0):.0f} mi)")
+
+    # 2. Meet Countdown Card
+    with st.expander("?? Meet Countdown Card"):
+        meet_name = st.text_input("Next Big Meet", value="League Finals", key="mc_name")
+        meet_date = st.date_input("Meet Date", key="mc_date")
+        days_left = (meet_date - datetime.utcnow().date()).days
+        st.markdown(
+            f"<div class='rr-feed-card' style='border-left:4px solid #FC4C02;'>"
+            f"<div class='rr-stat-label'>Race Countdown</div>"
+            f"<div class='rr-stat-val'>{max(0, days_left)} days until {meet_name}</div>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+    col_a, col_b = st.columns(2)
+    with col_a:
+        # 3. Elevation vs Flat-Equivalent Pace Adjuster
+        with st.expander("?? Flat-Equivalent Pace Adjuster"):
+            d_mi = st.number_input("Distance (mi)", min_value=0.5, max_value=50.0, value=5.0, step=0.5, key="elev_d")
+            t_min = st.number_input("Time (min)", min_value=3.0, max_value=600.0, value=38.0, step=0.5, key="elev_t")
+            elev_ft = st.number_input("Elevation Gain (ft)", min_value=0, max_value=15000, value=300, step=50, key="elev_g")
+            adj_min = max(1.0, t_min - (elev_ft / 100.0) * 0.16)
+            pace_s = (adj_min * 60.0) / max(0.1, d_mi)
+            st.caption(f"Est. flat-equivalent pace: **{int(pace_s // 60)}:{int(pace_s % 60):02d} /mi**")
+
+        # 4. Negative Split Checker
+        with st.expander("? Negative Split Checker"):
+            h1 = st.number_input("First Half (min)", min_value=1.0, max_value=300.0, value=10.5, step=0.05, key="ns_h1")
+            h2 = st.number_input("Second Half (min)", min_value=1.0, max_value=300.0, value=10.2, step=0.05, key="ns_h2")
+            diff_s = (h2 - h1) * 60.0
+            if diff_s < 0:
+                st.success(f"NEGATIVE SPLIT by **{abs(diff_s):.1f}s** ? strong close!")
+            elif diff_s > 0:
+                st.info(f"Positive split by **{diff_s:.1f}s**.")
+            else:
+                st.info("Even split ? right on pace!")
+
+        # 5. Quick Recovery Check-In
+        with st.expander("?? Recovery Check-In"):
+            r_score = st.slider("How do your legs feel today? (1 = Beat, 5 = Fresh)", 1, 5, 4, key="rec_sl")
+            msg = "Ready for a workout or hard effort." if r_score >= 4 else ("Keep today easy & relaxed." if r_score == 3 else "Prioritize recovery, sleep, and easy miles.")
+            st.caption(f"**Readiness {r_score}/5:** {msg}")
+
+    with col_b:
+        # 6. 5-Zone Heart Rate Estimator
+        with st.expander("?? 5-Zone Heart Rate Estimator"):
+            age = st.number_input("Age", min_value=12, max_value=90, value=17, step=1, key="hr_age")
+            max_hr = 208 - (0.7 * age)
+            zones = [
+                ("Z1 Recovery", f"{int(max_hr*0.50)}?{int(max_hr*0.60)} bpm"),
+                ("Z2 Easy Aerobic", f"{int(max_hr*0.60)}?{int(max_hr*0.70)} bpm"),
+                ("Z3 Tempo", f"{int(max_hr*0.70)}?{int(max_hr*0.80)} bpm"),
+                ("Z4 Threshold", f"{int(max_hr*0.80)}?{int(max_hr*0.90)} bpm"),
+                ("Z5 VO2 Max", f"{int(max_hr*0.90)}?{int(max_hr)} bpm"),
+            ]
+            st.dataframe(pd.DataFrame(zones, columns=["Zone", "HR Range"]), use_container_width=True, hide_index=True)
+
+        # 7. Side-Quest Mini Duels
+        with st.expander("?? Weekly Side-Quest Duels"):
+            st.markdown(
+                "<span class='rr-pill rr-pill-orange'>?? Most Elevation</span> "
+                "<span class='rr-pill rr-pill-orange'>?? Early Bird (&lt;7:30 AM)</span> "
+                "<span class='rr-pill rr-pill-orange'>?? 5+ Run Streak</span>",
+                unsafe_allow_html=True,
+            )
+
+        # 8. Warmup/Cooldown Filter Info
+        with st.expander("?? Short Run Filter"):
+            min_mi = st.slider("Hide runs shorter than (mi)", 0.0, 3.0, 1.0, 0.25, key="short_filt")
+            cur.execute("SELECT COUNT(*) FROM runs WHERE username=? AND distance_mi >= ?", (username, min_mi))
+            st.caption(f"**{cur.fetchone()[0]}** logged runs meet the `{min_mi:.2f}+ mi` filter.")
+
+    # 9. Shoe Retirement Progress Check
+    with st.expander("?? Shoe Retirement Alert"):
+        sh_name = st.text_input("Shoe Model", value="Daily Trainer", key="sh_n")
+        sh_mi = st.number_input("Current Miles", min_value=0.0, max_value=1000.0, value=280.0, step=10.0, key="sh_m")
+        sh_max = st.number_input("Retire At (mi)", min_value=100.0, max_value=800.0, value=400.0, step=50.0, key="sh_mx")
+        pct = min(1.0, sh_mi / sh_max)
+        st.progress(pct)
+        if sh_mi >= sh_max * 0.9:
+            st.warning(f"**{sh_name}** is at {sh_mi:.0f}/{sh_max:.0f} mi ? consider rotating a fresh pair soon.")
+        else:
+            st.caption(f"**{sh_name}:** {max(0.0, sh_max - sh_mi):.0f} miles left.")
+
+    # 10. Coach Announcement Banner Preview
+    with st.expander("?? Coach's Announcement Banner"):
+        ann = st.text_input("Pinned Message", value="Saturday long run meets at 7:30 AM at the track gate.", key="ann_txt")
+        st.markdown(
+            f"<div class='rr-feed-card' style='border-left:4px solid #FC4C02;'>"
+            f"<b>?? Team Notice:</b> {ann}</div>",
+            unsafe_allow_html=True,
+        )
