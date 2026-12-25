@@ -4,11 +4,14 @@ import pandas as pd
 import streamlit as st
 
 import db
+import strava_an_pack
 import extras
 import matcher
 import watch_sync
 
 st.set_page_config(page_title="Running Rivals", page_icon="🏃", layout="wide")
+strava_an_pack.inject_strava_an_polish()
+
 
 st.markdown("""
 <style>
@@ -1071,3 +1074,5 @@ with tab_profile:
             st.rerun()
         except Exception as e:
             st.error(f"CSV import error: {e}")
+
+strava_an_pack.render_footer()

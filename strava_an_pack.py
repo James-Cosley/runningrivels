@@ -1,0 +1,178 @@
+﻿"""Modular Strava + Athletic.net + Rivals UI & analytics pack for Running Rivals."""
+from datetime import datetime, timedelta
+import pandas as pd
+import streamlit as st
+
+
+def inject_strava_an_polish():
+    """Adds tabular numerals, pill badges, VS banner, tug-of-war bar, and crisp footer CSS."""
+    st.markdown(
+        """
+        <style>
+          .rr-tabular { font-variant-numeric: tabular-nums; }
+          .rr-feed-card {
+            background: #FFFFFF;
+            border: 1px solid #E5E7EB;
+            border-radius: 12px;
+            padding: 16px 18px;
+            margin-bottom: 12px;
+            box-shadow: 0 1px 3px rgba(17, 24, 39, 0.05);
+          }
+          .rr-pill {
+            display: inline-block;
+            border-radius: 999px;
+            padding: 2px 10px;
+            font-size: 0.75rem;
+            font-weight: 700;
+            border: 1px solid #E5E7EB;
+            background: #F3F4F6;
+            color: #111827;
+            margin-right: 4px;
+          }
+          .rr-pill-orange {
+            background: #FFF7ED;
+            border-color: #FDBA74;
+            color: #C2410C;
+          }
+          .rr-pill-green {
+            background: #F0FDF4;
+            border-color: #86EFAC;
+            color: #166534;
+          }
+          .rr-stat-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 8px;
+            margin: 10px 0 8px 0;
+            padding: 8px 0;
+            border-top: 1px solid #F3F4F6;
+            border-bottom: 1px solid #F3F4F6;
+          }
+          .rr-stat-label { font-size: 0.72rem; color: #6B7280; font-weight: 600; text-transform: uppercase; }
+          .rr-stat-val { font-size: 1.15rem; font-weight: 800; color: #111827; font-variant-numeric: tabular-nums; }
+          .rr-vs-banner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: #FFFFFF;
+            border: 1px solid #E5E7EB;
+            border-radius: 12px;
+            padding: 14px 18px;
+            margin-bottom: 10px;
+          }
+          .rr-vs-badge {
+            background: #FC4C02;
+            color: #FFFFFF;
+            font-weight: 800;
+            font-size: 0.85rem;
+            padding: 4px 12px;
+            border-radius: 999px;
+          }
+          .rr-footer {
+            margin-top: 2.5rem;
+            padding: 1rem 0;
+            border-top: 1px solid #E5E7EB;
+            text-align: center;
+            color: #6B7280;
+            font-size: 0.8rem;
+          }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_tug_of_war(my_name: str, my_mi: float, rival_name: str, rv_mi: float):
+    """Dual-colored horizontal tug-of-war bar for head-to-head weekly mileage."""
+    total = max(0.01, float(my_mi) + float(rv_mi))
+    my_pct = round((float(my_mi) / total) * 100, 1)
+    rv_pct = round(100.0 - my_pct, 1)
+    gap = abs(float(my_mi) - float(rv_mi))
+    leader = my_name if my_mi >= rv_mi else rival_name
+
+    st.markdown(
+        f"""
+        <div class="rr-vs-banner">
+          <div><div class="rr-stat-label">You</div><div class="rr-stat-val">{my_mi:.1f} mi</div></div>
+          <div class="rr-vs-badge">VS</div>
+          <div style="text-align:right;"><div class="rr-stat-label">{rival_name}</div><div class="rr-stat-val">{rv_mi:.1f} mi</div></div>
+        </div>
+        <div style="width:100%;height:12px;border-radius:999px;overflow:hidden;display:flex;background:#E5E7EB;margin-bottom:6px;">
+          <div style="width:{my_pct}%;background:#FC4C02;"></div>
+          <div style="width:{rv_pct}%;background:#111827;"></div>
+        </div>
+        <div style="font-size:0.8rem;color:#4B5563;margin-bottom:10px;">
+          <b>{leader}</b> leads by <b>{gap:.1f} mi</b> • Tiebreaker: fastest average workout pace
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_analytics_hub(conn, username: str):
+    """8-week mileage bar chart, training load ratio, race predictor, and track lane converter."""
+    st.subheader("📈 Training Analytics & Tools")
+    cur = conn.cursor()
+
+    # 8-week mileage bar chart + training load ratio
+    today = datetime.utcnow().date()
+    wk_rows = []
+    for w in range(7, -1, -1):
+        start = today - timedelta(days=today.weekday() + 7 * w)
+        end = start + timedelta(days=6)
+        cur.execute(
+            "SELECT COALESCE(SUM(distance_mi), 0) FROM runs WHERE username=? AND run_date BETWEEN ? AND ?",
+            (username, start.isoformat(), end.isoformat()),
+        )
+        miles = float(cur.fetchone()[0] or 0)
+        wk_rows.append({"Week": start.strftime("%b %d"), "Miles": round(miles, 1)})
+
+    df_wk = pd.DataFrame(wk_rows).set_index("Week")
+    st.caption("Weekly Mileage (Last 8 Weeks)")
+    st.bar_chart(df_wk)
+
+    curr_wk = wk_rows[-1]["Miles"]
+    prev4_avg = sum(r["Miles"] for r in wk_rows[-5:-1]) / 4.0
+    if prev4_avg > 0:
+        ratio = curr_wk / prev4_avg
+        badge = "🟢 Sweet Spot" if 0.8 <= ratio <= 1.15 else ("🟡 Building Fast" if ratio <= 1.35 else "🔴 High Fatigue Risk")
+        st.info(f"**Training Load Ratio:** `{ratio:.2f}×` ({curr_wk:.1f} mi vs {prev4_avg:.1f} mi 4-wk avg) — {badge}")
+
+    c1, c2 = st.columns(2)
+    with c1:
+        with st.expander("🎯 Race Time Predictor (Riegel)"):
+            ref_dist = st.selectbox("Known Event", ["800m (0.50 mi)", "1600m (1.00 mi)", "3200m (2.00 mi)", "5K (3.11 mi)"], index=1, key="pred_ev")
+            ref_min = st.number_input("Time (minutes)", min_value=1.0, max_value=60.0, value=5.0, step=0.05, key="pred_min")
+            dist_map = {"800m (0.50 mi)": 0.497, "1600m (1.00 mi)": 0.994, "3200m (2.00 mi)": 1.988, "5K (3.11 mi)": 3.107}
+            d1 = dist_map[ref_dist]
+            preds = []
+            for label, d2 in dist_map.items():
+                t2 = ref_min * ((d2 / d1) ** 1.06)
+                mm = int(t2)
+                ss = (t2 - mm) * 60
+                preds.append({"Event": label.split(" ")[0], "Projected Time": f"{mm}:{ss:05.2f}"})
+            st.dataframe(pd.DataFrame(preds), use_container_width=True, hide_index=True)
+
+    with c2:
+        with st.expander("🏟️ Track Split Converter"):
+            lap_s = st.number_input("Target 400m Pace (sec)", min_value=45.0, max_value=180.0, value=75.0, step=1.0, key="trk_lap")
+            splits = [
+                {"Distance": "200m", "Split": f"{lap_s * 0.5:.1f}s"},
+                {"Distance": "400m", "Split": f"{lap_s:.1f}s"},
+                {"Distance": "800m", "Split": f"{int((lap_s * 2) // 60)}:{(lap_s * 2) % 60:04.1f}"},
+                {"Distance": "1200m", "Split": f"{int((lap_s * 3) // 60)}:{(lap_s * 3) % 60:04.1f}"},
+                {"Distance": "1600m", "Split": f"{int((lap_s * 4) // 60)}:{(lap_s * 4) % 60:04.1f}"},
+            ]
+            st.dataframe(pd.DataFrame(splits), use_container_width=True, hide_index=True)
+
+
+def render_footer():
+    st.markdown(
+        """
+        <div class="rr-footer">
+          <b>Running Rivals</b> &nbsp;•&nbsp; Strava-style feed &nbsp;•&nbsp; Athletic.net PRs &nbsp;•&nbsp; Head-to-head Rivals<br>
+          Copyright © 2026 Running Rivals &nbsp;•&nbsp; About &nbsp;•&nbsp; Help &amp; Watch Sync &nbsp;•&nbsp; Privacy &nbsp;•&nbsp; Terms
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
