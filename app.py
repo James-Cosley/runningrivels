@@ -12,6 +12,94 @@ st.set_page_config(page_title="Running Rivals", page_icon="🏃", layout="wide")
 
 st.markdown("""
 <style>
+  /* Clean white Strava + Athletic.net base */
+  html, body, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
+    background-color: #FFFFFF !important;
+    color: #111827 !important;
+  }
+  [data-testid="stSidebar"] {
+    background-color: #F7F7FA !important;
+    border-right: 1px solid #E5E7EB !important;
+  }
+  .block-container {
+    max-width: 1080px;
+    padding-top: 1.5rem;
+    padding-bottom: 3rem;
+  }
+
+  /* Strava-style tabs */
+  button[data-baseweb="tab"] {
+    font-weight: 700 !important;
+    font-size: 0.95rem !important;
+    color: #4B5563 !important;
+    padding: 0.6rem 1rem !important;
+  }
+  button[data-baseweb="tab"][aria-selected="true"] {
+    color: #FC4C02 !important;
+    border-bottom: 3px solid #FC4C02 !important;
+  }
+
+  /* Crisp white activity & rival cards */
+  .rr-card, [data-testid="stVerticalBlockBorderWrapper"] {
+    background: #FFFFFF !important;
+    border: 1px solid #E5E7EB !important;
+    border-radius: 12px !important;
+    box-shadow: 0 1px 3px rgba(17, 24, 39, 0.05) !important;
+  }
+
+  /* Athletic.net-style PR & stat chips */
+  .rr-chip {
+    display: inline-block;
+    background: #F3F4F6;
+    color: #111827;
+    border: 1px solid #E5E7EB;
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    margin-right: 6px;
+  }
+
+  /* Strava orange primary buttons */
+  .stButton > button[kind="primary"] {
+    background-color: #FC4C02 !important;
+    color: #FFFFFF !important;
+    border: none !important;
+    border-radius: 8px !important;
+    font-weight: 700 !important;
+  }
+  .stButton > button[kind="primary"]:hover {
+    background-color: #E34402 !important;
+  }
+
+  /* Metric styling */
+  [data-testid="stMetric"] {
+    background: #F9FAFB;
+    border: 1px solid #E5E7EB;
+    border-radius: 10px;
+    padding: 10px 14px;
+  }
+  [data-testid="stMetricValue"] {
+    color: #111827 !important;
+    font-weight: 800 !important;
+  }
+  [data-testid="stMetricLabel"] {
+    color: #6B7280 !important;
+    font-weight: 600 !important;
+  }
+
+  /* Clean Athletic.net data tables */
+  [data-testid="stDataFrame"] {
+    border: 1px solid #E5E7EB;
+    border-radius: 10px;
+    overflow: hidden;
+  }
+</style>
+""", unsafe_allow_html=True)
+
+
+st.markdown("""
+<style>
   .rr-card {
     background: #ffffff;
     border: 1px solid #e5e7eb;

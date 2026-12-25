@@ -1,8 +1,7 @@
-[server]
-enableStaticServing = true
-headless = true
-port = 8501
-address = "0.0.0.0"
-
-[browser]
-gatherUsageStats = false
+﻿[theme]
+base = "light"
+primaryColor = "#FC4C02"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F7F7FA"
+textColor = "#111827"
+font = "sans serif"
