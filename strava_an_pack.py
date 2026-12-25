@@ -176,3 +176,127 @@ def render_footer():
         """,
         unsafe_allow_html=True,
     )
+
+
+def render_yearly_goal_ring(conn, username: str, goal_mi: float = 1000.0):
+    """Strava-style yearly mileage progress ring."""
+    year_str = datetime.utcnow().strftime("%Y")
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT COALESCE(SUM(distance_mi), 0) FROM runs WHERE username=? AND run_date LIKE ?",
+        (username, f"{year_str}%"),
+    )
+    done = float(cur.fetchone()[0] or 0.0)
+    pct = min(100.0, (done / goal_mi) * 100.0) if goal_mi > 0 else 0.0
+    deg = round(pct * 3.6, 1)
+
+    st.markdown(
+        f"""
+        <div class="rr-feed-card" style="display:flex;align-items:center;gap:18px;">
+          <div style="width:76px;height:76px;border-radius:50%;background:conic-gradient(#FC4C02 {deg}deg, #E5E7EB 0deg);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <div style="width:58px;height:58px;border-radius:50%;background:#FFFFFF;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:0.9rem;color:#111827;">
+              {pct:.0f}%
+            </div>
+          </div>
+          <div>
+            <div class="rr-stat-label">{year_str} Yearly Goal</div>
+            <div class="rr-stat-val">{done:.1f} / {goal_mi:.0f} mi</div>
+            <div style="font-size:0.8rem;color:#6B7280;">{max(0.0, goal_mi - done):.1f} miles remaining</div>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_monthly_calendar_grid(conn, username: str):
+    """Color-coded monthly training calendar grid."""
+    import calendar
+    now = datetime.utcnow()
+    yr, mo = now.year, now.month
+    prefix = now.strftime("%Y-%m")
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT run_date, SUM(distance_mi), GROUP_CONCAT(run_type, ',') FROM runs WHERE username=? AND run_date LIKE ? GROUP BY run_date",
+        (username, f"{prefix}%"),
+    )
+    by_day = {}
+    for d_str, mi, rtypes in cur.fetchall():
+        day_num = int(str(d_str)[-2:])
+        by_day[day_num] = (float(mi or 0), str(rtypes or ""))
+
+    color_map = {"Easy": "#3B82F6", "Workout": "#FC4C02", "Long Run": "#111827", "Tempo": "#F59E0B", "Race": "#EF4444", "Recovery": "#10B981"}
+    cal = calendar.monthcalendar(yr, mo)
+    rows_html = ""
+    for wk in cal:
+        cells = ""
+        for d in wk:
+            if d == 0:
+                cells += "<td style='padding:6px;'></td>"
+            elif d in by_day:
+                mi, rts = by_day[d]
+                first_rt = rts.split(",")[0].strip()
+                dot = color_map.get(first_rt, "#FC4C02")
+                cells += (
+                    f"<td style='padding:6px;text-align:center;border:1px solid #F3F4F6;background:#FFF7ED;border-radius:6px;'>"
+                    f"<div style='font-size:0.72rem;font-weight:700;color:#111827;'>{d}</div>"
+                    f"<div style='font-size:0.68rem;color:{dot};font-weight:800;'>{mi:.1f}</div></td>"
+                )
+            else:
+                cells += f"<td style='padding:6px;text-align:center;border:1px solid #F3F4F6;color:#9CA3AF;font-size:0.72rem;'>{d}</td>"
+        rows_html += f"<tr>{cells}</tr>"
+
+    st.markdown(
+        f"""
+        <div class="rr-feed-card">
+          <div class="rr-stat-label" style="margin-bottom:8px;">{now.strftime('%B %Y')} Training Log</div>
+          <table style="width:100%;border-collapse:separate;border-spacing:4px;">
+            <thead><tr style="font-size:0.68rem;color:#6B7280;">
+              <th>M</th><th>T</th><th>W</th><th>T</th><th>F</th><th>S</th><th>S</th>
+            </tr></thead>
+            <tbody>{rows_html}</tbody>
+          </table>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_h2h_pr_table(my_prs: dict, rival_name: str, rival_prs: dict, parse_fn):
+    """Athletic.net-style side-by-side PR comparison table with green/red deltas."""
+    rows = []
+    for ev in ["800m", "1600m", "3200m", "5K"]:
+        m_str = str(my_prs.get(ev, "") or "")
+        r_str = str(rival_prs.get(ev, "") or "")
+        m_s = parse_fn(m_str) if m_str else 0
+        r_s = parse_fn(r_str) if r_str else 0
+        if m_s > 0 and r_s > 0:
+            diff = m_s - r_s
+            delta = f"You -{abs(diff):.2f}s" if diff < 0 else (f"You +{abs(diff):.2f}s" if diff > 0 else "Tied")
+        else:
+            delta = "?"
+        rows.append({"Event": ev, "You": m_str or "?", rival_name: r_str or "?", "Gap": delta})
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+
+def render_coach_resume(me: dict, pr_rows: list):
+    """Clean white print-ready Athletic.net-style athlete resume."""
+    chips = " ".join(
+        f"<span class='rr-pill rr-pill-orange'>{ev}: <b>{mark}</b></span>"
+        for ev, mark in pr_rows if mark
+    ) or "<span style='color:#6B7280;font-size:0.85rem;'>No PRs saved yet.</span>"
+    st.markdown(
+        f"""
+        <div class="rr-feed-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;">
+            <div>
+              <div style="font-size:1.25rem;font-weight:800;color:#111827;">{me.get('display_name') or me.get('username')}</div>
+              <div style="font-size:0.85rem;color:#4B5563;">{me.get('team') or 'Unattached'} ? {me.get('city') or ''}</div>
+            </div>
+            <span class="rr-pill rr-pill-green">Coach Resume</span>
+          </div>
+          <div style="margin-top:12px;">{chips}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
