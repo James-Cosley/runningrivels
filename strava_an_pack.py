@@ -306,39 +306,72 @@ def force_black_text():
     st.markdown(
         '''
         <style>
-          /* Force all standard text to pure black */
-          html, body, p, span, div, label, li, td, th,
-          h1, h2, h3, h4, h5, h6, small, caption, strong, b,
-          [data-testid="stAppViewContainer"],
-          [data-testid="stSidebar"],
-          [data-testid="stMarkdownContainer"],
+          /* Pure black text on white/light surfaces */
+          html, body, [data-testid="stAppViewContainer"], [data-testid="stSidebar"],
+          [data-testid="stMarkdownContainer"] p,
+          [data-testid="stMarkdownContainer"] li,
+          [data-testid="stMarkdownContainer"] h1,
+          [data-testid="stMarkdownContainer"] h2,
+          [data-testid="stMarkdownContainer"] h3,
+          [data-testid="stMarkdownContainer"] h4,
           [data-testid="stCaptionContainer"],
           [data-testid="stMetricValue"],
           [data-testid="stMetricLabel"],
-          [data-testid="stText"],
-          .rr-stat-label, .rr-stat-val, .rr-footer, .rr-pill {
+          .rr-stat-label, .rr-stat-val, .rr-footer,
+          .anet-table th, .anet-table td,
+          .sap-table th, .sap-table td {
             color: #000000 !important;
           }
 
-          /* Keep white text inside solid orange primary buttons & VS badge */
+          /* WHITE text inside ALL dark, green, orange, blue, or black bubbles/badges/buttons */
           .stButton > button[kind="primary"],
           .stButton > button[kind="primary"] *,
-          .rr-vs-badge, .rr-vs-badge * {
+          .rr-vs-badge, .rr-vs-badge *,
+          .anet-pr, .anet-pr *,
+          .anet-sr, .anet-sr *,
+          .sap-badge-g, .sap-badge-g *,
+          .sap-badge-o, .sap-badge-o *,
+          .sap-avatar, .sap-avatar *,
+          .sa50-pill-dark, .sa50-pill-dark *,
+          .sa50-pill-green, .sa50-pill-green *,
+          .sa50-pill-orange, .sa50-pill-orange *,
+          [data-baseweb="tooltip"], [data-baseweb="tooltip"] *,
+          [data-testid="stToast"], [data-testid="stToast"] * {
             color: #FFFFFF !important;
           }
 
-          /* Active tab stays Strava orange; inactive tabs are black */
-          button[data-baseweb="tab"] {
+          /* Light gray/white pills ALWAYS keep black text */
+          .rr-pill, .anet-flag, .sap-badge, .sa50-pill-light {
+            background-color: #F3F4F6 !important;
+            color: #000000 !important;
+            border: 1px solid #D1D5DB !important;
+          }
+
+          /* Fix Streamlit dark bubbles / code / secondary buttons */
+          .stButton > button[kind="secondary"] {
+            background-color: #FFFFFF !important;
+            color: #000000 !important;
+            border: 1px solid #D1D5DB !important;
+          }
+          .stButton > button[kind="secondary"] * {
             color: #000000 !important;
           }
+          code, pre {
+            background-color: #F3F4F6 !important;
+            color: #000000 !important;
+            border: 1px solid #E5E7EB !important;
+          }
+
+          /* Tabs: black inactive, Athletic.net green active */
+          button[data-baseweb="tab"] { color: #000000 !important; }
           button[data-baseweb="tab"][aria-selected="true"] {
-            color: #FC4C02 !important;
+            color: #007B33 !important;
+            border-bottom: 3px solid #007B33 !important;
           }
         </style>
         ''',
         unsafe_allow_html=True,
     )
-
 
 def render_ten_more_pack(conn, username: str):
     """10 additional Strava + Athletic.net + Rivals tools in crisp white/black theme."""

@@ -7,6 +7,7 @@ import db
 import strava_an_pack
 import anet_100_pack
 import strava_anet_pro
+import strava_anet_50
 import extras
 import matcher
 import watch_sync
@@ -1082,5 +1083,8 @@ anet_100_pack.render_anet_100_pack(conn, me)
 
 
 strava_anet_pro.render_strava_anet_pro(conn, me)
+
+
+strava_anet_50.render_sa50_pack(conn, me)
 
 strava_an_pack.render_footer()
