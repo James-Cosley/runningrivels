@@ -6,6 +6,7 @@ import streamlit as st
 import db
 import strava_an_pack
 import anet_100_pack
+import strava_anet_pro
 import extras
 import matcher
 import watch_sync
@@ -1078,5 +1079,8 @@ with tab_profile:
 
 
 anet_100_pack.render_anet_100_pack(conn, me)
+
+
+strava_anet_pro.render_strava_anet_pro(conn, me)
 
 strava_an_pack.render_footer()
