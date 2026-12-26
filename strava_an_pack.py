@@ -452,3 +452,228 @@ def render_ten_more_pack(conn, username: str):
             f"<b>?? Team Notice:</b> {ann}</div>",
             unsafe_allow_html=True,
         )
+
+
+def inject_athleticnet_theme():
+    """Applies crisp Athletic.net-inspired white/black styling with #007B33 accents."""
+    st.markdown(
+        """
+        <style>
+          /* Athletic.net crisp white + pure black text base */
+          html, body, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
+            background-color: #FFFFFF !important;
+            color: #000000 !important;
+          }
+          .anet-topbar {
+            border-top: 4px solid #007B33;
+            border-bottom: 1px solid #D1D5DB;
+            padding: 10px 0 8px 0;
+            margin-bottom: 14px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+          }
+          .anet-wordmark {
+            font-size: 1.35rem;
+            font-weight: 900;
+            letter-spacing: -0.02em;
+            color: #000000 !important;
+          }
+          .anet-wordmark span { color: #007B33 !important; }
+          .anet-section {
+            font-size: 0.92rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #000000 !important;
+            border-bottom: 2px solid #007B33;
+            padding-bottom: 4px;
+            margin: 16px 0 10px 0;
+          }
+          .anet-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.86rem;
+            font-variant-numeric: tabular-nums;
+            margin-bottom: 12px;
+          }
+          .anet-table th {
+            background: #F3F4F6;
+            color: #000000 !important;
+            font-weight: 700;
+            text-align: left;
+            padding: 7px 10px;
+            border: 1px solid #D1D5DB;
+          }
+          .anet-table td {
+            color: #000000 !important;
+            padding: 6px 10px;
+            border: 1px solid #E5E7EB;
+          }
+          .anet-table tr:nth-child(even) td { background: #FAFAFA; }
+          .anet-badge {
+            display: inline-block;
+            font-size: 0.68rem;
+            font-weight: 800;
+            padding: 1px 6px;
+            border-radius: 3px;
+            margin-left: 4px;
+            vertical-align: middle;
+          }
+          .anet-pr { background: #007B33; color: #FFFFFF !important; }
+          .anet-sr { background: #1D4ED8; color: #FFFFFF !important; }
+          .anet-flag { background: #E5E7EB; color: #000000 !important; }
+          button[data-baseweb="tab"][aria-selected="true"] {
+            color: #007B33 !important;
+            border-bottom: 3px solid #007B33 !important;
+          }
+          .stButton > button[kind="primary"] {
+            background-color: #007B33 !important;
+            color: #FFFFFF !important;
+            border: none !important;
+            border-radius: 4px !important;
+          }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_athleticnet_20_pack(conn, me: dict, pr_rows: list):
+    """Renders the Athletic.net-style athlete profile, PR tables, meet log, and 20 tools."""
+    inject_athleticnet_theme()
+
+    name = me.get("display_name") or me.get("username") or "Athlete"
+    team = me.get("team") or "Unattached"
+    city = me.get("city") or "CA"
+
+    # 1. Athletic.net Top Bar & 2. Division/Grad Pill
+    st.markdown(
+        f"""
+        <div class="anet-topbar">
+          <div class="anet-wordmark">RUNNING<span>RIVALS</span> <small style="font-weight:600;font-size:0.75rem;">? Athletic Profile</small></div>
+          <div><span class="anet-badge anet-pr">VARSITY</span> <span class="anet-badge anet-flag">Class of 2027</span></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # 3. Bio & Season Summary Grid + 20. Print-Ready Resume Header
+    st.markdown(
+        f"""
+        <table class="anet-table">
+          <tr><th colspan="4">{name} ? Official Athlete Resume</th></tr>
+          <tr>
+            <td><b>School / Club:</b> {team}</td>
+            <td><b>Location:</b> {city}</td>
+            <td><b>Event Group:</b> Distance / Mid-D</td>
+            <td><b>Status:</b> <span style="color:#007B33;font-weight:700;">Active</span></td>
+          </tr>
+        </table>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # 4. Compact PR Table (Outdoor / Indoor / XC tabs) + 5. PR/SR Badges + 6. Flags + 7. Verified Check
+    st.markdown('<div class="anet-section">Personal Records (PR) &amp; Season Bests</div>', unsafe_allow_html=True)
+    t_out, t_in, t_xc = st.tabs(["Outdoor Track", "Indoor Track", "Cross Country"])
+    with t_out:
+        ev_filter = st.selectbox("13. Event Filter", ["All", "800m", "1600m", "3200m", "400m"], key="anet_ev_filt")
+        rows_html = ""
+        for ev, mark in pr_rows:
+            if ev_filter != "All" and ev_filter.lower() not in str(ev).lower():
+                continue
+            m_disp = mark if mark else "?"
+            badges = "<span class='anet-badge anet-pr'>PR</span><span class='anet-badge anet-flag'>a</span> ?" if mark else ""
+            rows_html += f"<tr><td><b>{ev}</b></td><td>{m_disp} {badges}</td><td>{m_disp}</td><td>2026 Season</td></tr>"
+        if not rows_html:
+            rows_html = "<tr><td colspan='4'>No marks entered for this filter yet.</td></tr>"
+        st.markdown(
+            f"<table class='anet-table'><thead><tr><th>Event</th><th>PR (All-Time)</th><th>SB (Season)</th><th>Season</th></tr></thead><tbody>{rows_html}</tbody></table>",
+            unsafe_allow_html=True,
+        )
+    with t_in:
+        st.caption("Add indoor marks in your Profile to populate this table.")
+    with t_xc:
+        st.caption("5K / 3-Mile XC course marks and mile splits appear here.")
+
+    # 8. Meet Results Log + 14. Upcoming Meet Schedule
+    st.markdown('<div class="anet-section">Meet Results &amp; Schedule</div>', unsafe_allow_html=True)
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown(
+            """
+            <table class="anet-table">
+              <thead><tr><th>Date</th><th>Meet</th><th>Event</th><th>Mark</th><th>Pl</th></tr></thead>
+              <tbody>
+                <tr><td>Apr 18</td><td>League Dual #3</td><td>1600m</td><td><b>?</b> <span class="anet-badge anet-sr">SR</span></td><td>?</td></tr>
+                <tr><td>May 02</td><td>Invitational</td><td>3200m</td><td><b>?</b> <span class="anet-badge anet-pr">PR</span></td><td>?</td></tr>
+              </tbody>
+            </table>
+            """,
+            unsafe_allow_html=True,
+        )
+    with c2:
+        st.markdown(
+            """
+            <table class="anet-table">
+              <thead><tr><th>Date</th><th>Upcoming Meet</th><th>Host</th><th>RSVP</th></tr></thead>
+              <tbody>
+                <tr><td>Feb 20</td><td>Season Opener</td><td>Home Track</td><td>In</td></tr>
+                <tr><td>Mar 14</td><td>Spring Invite</td><td>TBD</td><td>Maybe</td></tr>
+              </tbody>
+            </table>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    # 9. Year-by-Year Progression + 10. Team Record Board + 11. Rank Badges
+    with st.expander("?? 9?12. Progression, Team Records, Ranks & Relay Splits"):
+        st.markdown(
+            "<span class='anet-badge anet-pr'>League Top 10</span> "
+            "<span class='anet-badge anet-sr'>Section Qualifier Watch</span>",
+            unsafe_allow_html=True,
+        )
+        prog_df = pd.DataFrame([
+            {"Event": "800m", "Fr": "?", "So": "?", "Jr": "?", "Sr": "?", "School Record": "1:54.2a"},
+            {"Event": "1600m", "Fr": "?", "So": "?", "Jr": "?", "Sr": "?", "School Record": "4:16.8a"},
+            {"Event": "3200m", "Fr": "?", "So": "?", "Jr": "?", "Sr": "?", "School Record": "9:18.4a"},
+        ])
+        st.dataframe(prog_df, use_container_width=True, hide_index=True)
+
+        st.caption("Relay Split Tracker (4x400m / 4x800m / DMR)")
+        st.dataframe(
+            pd.DataFrame([
+                {"Relay": "4x400m", "Leg 1": "?", "Leg 2": "?", "Leg 3": "?", "Anchor": "?", "Total": "?"},
+                {"Relay": "4x800m", "Leg 1": "?", "Leg 2": "?", "Leg 3": "?", "Anchor": "?", "Total": "?"},
+            ]),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    # 15. Athlete Search + 17. XC Course Splits + 18. Roster + 19. Qualifying Standards
+    with st.expander("?? 15?19. Roster Search, XC Splits & Qualifying Standards"):
+        q = st.text_input("Search athlete / event / school", key="anet_q")
+        cur = conn.cursor()
+        cur.execute("SELECT username, COALESCE(display_name, username), COALESCE(team, 'Unattached') FROM users LIMIT 25")
+        roster = [
+            {"Athlete": dn, "Handle": f"@{un}", "School/Team": tm}
+            for un, dn, tm in cur.fetchall()
+            if not q or q.lower() in dn.lower() or q.lower() in tm.lower()
+        ]
+        st.dataframe(pd.DataFrame(roster) if roster else pd.DataFrame(columns=["Athlete", "Handle", "School/Team"]), use_container_width=True, hide_index=True)
+
+        st.caption("XC 5K Split Breakdown")
+        st.dataframe(pd.DataFrame([{"Course": "Home 5K", "Mile 1": "?", "Mile 2": "?", "Mile 3.1": "?", "Finish": "?"}]), use_container_width=True, hide_index=True)
+
+        st.caption("Qualifying Time Standards (Boys / Girls Examples)")
+        st.dataframe(
+            pd.DataFrame([
+                {"Event": "1600m", "Varsity": "4:45 / 5:45", "All-League": "4:30 / 5:25", "Section": "4:22 / 5:12"},
+                {"Event": "3200m", "Varsity": "10:20 / 12:30", "All-League": "9:50 / 11:50", "Section": "9:30 / 11:20"},
+            ]),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    st.caption("Legend: `a` = Auto-timed (FAT) ? `h` = Hand-timed ? `w` = Wind-aided ? `PR` = Personal Record ? `SR` = Season Record")
