@@ -5,6 +5,7 @@ import streamlit as st
 
 import db
 import strava_an_pack
+import anet_100_pack
 import extras
 import matcher
 import watch_sync
@@ -1074,5 +1075,8 @@ with tab_profile:
             st.rerun()
         except Exception as e:
             st.error(f"CSV import error: {e}")
+
+
+anet_100_pack.render_anet_100_pack(conn, me)
 
 strava_an_pack.render_footer()
