@@ -690,11 +690,11 @@ def render_athleticnet_20_pack(conn, me: dict, pr_rows: list):
         cur = conn.cursor()
         cur.execute("SELECT username, COALESCE(display_name, username), COALESCE(team, 'Unattached') FROM users LIMIT 25")
         roster = [
-            {"Athlete": dn, "Handle": f"@{un}", "School/Team": tm}
+            {"Athlete": dn, "School/Team": tm}
             for un, dn, tm in cur.fetchall()
             if not q or q.lower() in dn.lower() or q.lower() in tm.lower()
         ]
-        st.dataframe(pd.DataFrame(roster) if roster else pd.DataFrame(columns=["Athlete", "Handle", "School/Team"]), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(roster) if roster else pd.DataFrame(columns=["Athlete", "School/Team"]), use_container_width=True, hide_index=True)
 
         st.caption("XC 5K Split Breakdown")
         st.dataframe(pd.DataFrame([{"Course": "Home 5K", "Mile 1": "?", "Mile 2": "?", "Mile 3.1": "?", "Finish": "?"}]), use_container_width=True, hide_index=True)
