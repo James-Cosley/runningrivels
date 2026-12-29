@@ -1,5 +1,5 @@
 import db
-﻿"""Account & Profile Manager for Running Rivals (Display Name first, persistent DB)."""
+"""Account & Profile Manager for Running Rivals (Display Name first, persistent DB)."""
 import hashlib
 import os
 import streamlit as st

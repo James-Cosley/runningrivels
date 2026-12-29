@@ -1,4 +1,4 @@
-﻿"""Running Rivals 100-Feature Power Pack for Running Rivals (crisp white/black/#007B33)."""
+"""Running Rivals 100-Feature Power Pack for Running Rivals (crisp white/black/#007B33)."""
 from datetime import datetime
 import json
 import pandas as pd

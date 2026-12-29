@@ -1,4 +1,4 @@
-﻿"""Running Rivals Pro Upgrade Pack (Pure White #FFFFFF / Black #000000)."""
+"""Running Rivals Pro Upgrade Pack (Pure White #FFFFFF / Black #000000)."""
 from datetime import datetime, timedelta
 import pandas as pd
 import streamlit as st

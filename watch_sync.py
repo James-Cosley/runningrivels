@@ -1,4 +1,4 @@
-﻿import re
+import re
 import secrets
 import xml.etree.ElementTree as ET
 from datetime import datetime

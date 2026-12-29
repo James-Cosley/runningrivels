@@ -1,4 +1,4 @@
-﻿import base64
+import base64
 import io
 from datetime import datetime, timedelta
 from PIL import Image, ImageDraw, ImageFont

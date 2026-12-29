@@ -1,4 +1,4 @@
-﻿"""Modular Running Rivals UI & analytics pack for Running Rivals."""
+"""Modular Running Rivals UI & analytics pack for Running Rivals."""
 from datetime import datetime, timedelta
 import pandas as pd
 import streamlit as st

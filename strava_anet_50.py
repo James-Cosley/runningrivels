@@ -1,4 +1,4 @@
-﻿"""50-Upgrade Running Rivals Pack (High-Contrast White/Black)."""
+"""50-Upgrade Running Rivals Pack (High-Contrast White/Black)."""
 from datetime import datetime, timedelta
 import pandas as pd
 import streamlit as st

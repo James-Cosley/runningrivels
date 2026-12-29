@@ -1,4 +1,4 @@
-﻿import os
+import os
 from datetime import datetime
 import requests
 from fastapi import FastAPI, HTTPException, Query, Request
