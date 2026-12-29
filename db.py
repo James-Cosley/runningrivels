@@ -12,8 +12,17 @@ except Exception:
     HAS_LIBSQL = False
 
 
+
+def _clean_turso_url(raw: str) -> str:
+    u = (raw or "").strip().strip('"').strip("'").rstrip("/")
+    if u.startswith("https://"):
+        u = "libsql://" + u[len("https://"):]
+    elif u.startswith("http://"):
+        u = "libsql://" + u[len("http://"):]
+    return u
+
 def get_conn():
-    url = os.environ.get("TURSO_DATABASE_URL", "").strip()
+    url = _clean_turso_url(os.environ.get("TURSO_DATABASE_URL", "")).strip()
     token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
     if HAS_LIBSQL and url and token:
         conn = libsql.connect("local_replica.db", sync_url=url, auth_token=token)
