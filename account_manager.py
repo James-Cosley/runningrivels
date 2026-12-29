@@ -1,3 +1,4 @@
+import db
 ﻿"""Account & Profile Manager for Running Rivals (Display Name first, persistent DB)."""
 import hashlib
 import os
@@ -23,7 +24,7 @@ def ensure_profile_columns(conn):
 
 
 def _hash_pw(pw: str) -> str:
-    return hashlib.sha256(pw.encode("utf-8")).hexdigest()
+    return db.hash_password(pw)
 
 
 def check_cloud_persistence():
