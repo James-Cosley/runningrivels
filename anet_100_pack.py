@@ -1,4 +1,4 @@
-﻿"""Athletic.net 100-Feature Power Pack for Running Rivals (crisp white/black/#007B33)."""
+﻿"""Running Rivals 100-Feature Power Pack for Running Rivals (crisp white/black/#007B33)."""
 from datetime import datetime
 import json
 import pandas as pd
@@ -62,7 +62,7 @@ def _parse_time_str(txt: str) -> float:
 
 
 def render_anet_100_pack(conn, me: dict):
-    """Renders all 6 suites of Athletic.net + Strava + Rivals tools in crisp white/black."""
+    """Renders all 6 suites of Running Rivals tools in crisp white/black."""
     team = me.get("team") or "Unattached"
     name = me.get("display_name") or me.get("username") or "Athlete"
 
@@ -76,7 +76,7 @@ def render_anet_100_pack(conn, me: dict):
         dense = st.checkbox("Dense Table Mode", value=False, key="a100_dense")
     inject_anet_print_and_ux_css(dense=dense)
 
-    st.markdown("## Athletic.net + Rivals Power Suite")
+    st.markdown("## Meet Day & Track Power Suite")
 
     t1, t2, t3, t4, t5, t6 = st.tabs([
         "1. Meet Day",
@@ -264,4 +264,4 @@ def render_anet_100_pack(conn, me: dict):
         bc1, bc2 = st.columns(2)
         bc1.download_button("Download Runs CSV", df_exp.to_csv(index=False).encode("utf-8"), "running_rivals_backup.csv", "text/csv")
         bc2.download_button("Download Runs JSON", json.dumps(df_exp.to_dict(orient="records"), indent=2).encode("utf-8"), "running_rivals_backup.json", "application/json")
-        st.caption("Tip: Press `Ctrl+P` anywhere in this app to print a clean white Athletic.net-ready sheet.")
+        st.caption("Tip: Press `Ctrl+P` anywhere in this app to print a clean white Print-ready sheet.")

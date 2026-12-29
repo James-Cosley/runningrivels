@@ -1,4 +1,4 @@
-﻿"""Modular Strava + Athletic.net + Rivals UI & analytics pack for Running Rivals."""
+﻿"""Modular Running Rivals UI & analytics pack for Running Rivals."""
 from datetime import datetime, timedelta
 import pandas as pd
 import streamlit as st
@@ -171,7 +171,7 @@ def render_footer():
     st.markdown(
         """
         <div class="rr-footer">
-          <b>Running Rivals</b> &nbsp;•&nbsp; Strava-style feed &nbsp;•&nbsp; Athletic.net PRs &nbsp;•&nbsp; Head-to-head Rivals<br>
+          <b>Running Rivals</b> &nbsp;•&nbsp; Activity feed &nbsp;•&nbsp; Official PRs &nbsp;•&nbsp; Head-to-head Rivals<br>
           Copyright © 2026 Running Rivals &nbsp;•&nbsp; About &nbsp;•&nbsp; Help &amp; Watch Sync &nbsp;•&nbsp; Privacy &nbsp;•&nbsp; Terms
         </div>
         """,
@@ -180,7 +180,7 @@ def render_footer():
 
 
 def render_yearly_goal_ring(conn, username: str, goal_mi: float = 1000.0):
-    """Strava-style yearly mileage progress ring."""
+    """Activity-feed yearly mileage progress ring."""
     year_str = datetime.utcnow().strftime("%Y")
     cur = conn.cursor()
     cur.execute(
@@ -264,7 +264,7 @@ def render_monthly_calendar_grid(conn, username: str):
 
 
 def render_h2h_pr_table(my_prs: dict, rival_name: str, rival_prs: dict, parse_fn):
-    """Athletic.net-style side-by-side PR comparison table with green/red deltas."""
+    """Official track-style side-by-side PR comparison table with green/red deltas."""
     rows = []
     for ev in ["800m", "1600m", "3200m", "5K"]:
         m_str = str(my_prs.get(ev, "") or "")
@@ -281,7 +281,7 @@ def render_h2h_pr_table(my_prs: dict, rival_name: str, rival_prs: dict, parse_fn
 
 
 def render_coach_resume(me: dict, pr_rows: list):
-    """Clean white print-ready Athletic.net-style athlete resume."""
+    """Clean white print-ready Official track-style athlete resume."""
     chips = " ".join(
         f"<span class='rr-pill rr-pill-orange'>{ev}: <b>{mark}</b></span>"
         for ev, mark in pr_rows if mark
@@ -362,7 +362,7 @@ def force_black_text():
             border: 1px solid #E5E7EB !important;
           }
 
-          /* Tabs: black inactive, Athletic.net green active */
+          /* Tabs: black inactive, Running Rivals green active */
           button[data-baseweb="tab"] { color: #000000 !important; }
           button[data-baseweb="tab"][aria-selected="true"] {
             color: #007B33 !important;
@@ -374,7 +374,7 @@ def force_black_text():
     )
 
 def render_ten_more_pack(conn, username: str):
-    """10 additional Strava + Athletic.net + Rivals tools in crisp white/black theme."""
+    """10 additional Running Rivals tools in crisp white/black theme."""
     st.subheader("?? Extra Training & Race Tools")
     cur = conn.cursor()
 
@@ -488,11 +488,11 @@ def render_ten_more_pack(conn, username: str):
 
 
 def inject_athleticnet_theme():
-    """Applies crisp Athletic.net-inspired white/black styling with #007B33 accents."""
+    """Applies crisp Running Rivals-inspired white/black styling with #007B33 accents."""
     st.markdown(
         """
         <style>
-          /* Athletic.net crisp white + pure black text base */
+          /* Running Rivals crisp white + pure black text base */
           html, body, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
             background-color: #FFFFFF !important;
             color: #000000 !important;
@@ -573,14 +573,14 @@ def inject_athleticnet_theme():
 
 
 def render_athleticnet_20_pack(conn, me: dict, pr_rows: list):
-    """Renders the Athletic.net-style athlete profile, PR tables, meet log, and 20 tools."""
+    """Renders the Official track-style athlete profile, PR tables, meet log, and 20 tools."""
     inject_athleticnet_theme()
 
     name = me.get("display_name") or me.get("username") or "Athlete"
     team = me.get("team") or "Unattached"
     city = me.get("city") or "CA"
 
-    # 1. Athletic.net Top Bar & 2. Division/Grad Pill
+    # 1. Running Rivals Top Bar & 2. Division/Grad Pill
     st.markdown(
         f"""
         <div class="anet-topbar">

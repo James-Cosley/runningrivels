@@ -1,4 +1,4 @@
-﻿"""50-Upgrade Strava + Athletic.net + Rivals Pack (High-Contrast White/Black)."""
+﻿"""50-Upgrade Running Rivals Pack (High-Contrast White/Black)."""
 from datetime import datetime, timedelta
 import pandas as pd
 import streamlit as st
@@ -47,7 +47,7 @@ def render_sa50_pack(conn, me: dict):
     user = me.get("username", "")
     name = me.get("display_name") or user or "Athlete"
 
-    st.markdown("## Strava × Athletic.net — 50-Upgrade Suite")
+    st.markdown("## Run Log × Running Rivals — 50-Upgrade Suite")
 
     t1, t2, t3, t4, t5, t6 = st.tabs([
         "Feed (1–10)",
@@ -164,4 +164,4 @@ def render_sa50_pack(conn, me: dict):
         cur.execute("SELECT run_date, distance_mi, duration_min, COALESCE(run_type,'Easy') FROM runs WHERE username=? ORDER BY run_date DESC", (user,))
         exp_df = pd.DataFrame(cur.fetchall(), columns=["run_date", "distance_mi", "duration_min", "run_type"])
         st.download_button("Download My Runs CSV", exp_df.to_csv(index=False).encode("utf-8"), f"{user or 'runs'}_export.csv", "text/csv")
-        st.caption(f"Signed in as **{name}** • Press `Ctrl+P` to print clean white Athletic.net sheets.")
+        st.caption(f"Signed in as **{name}** • Press `Ctrl+P` to print clean white Meet & PR sheets.")

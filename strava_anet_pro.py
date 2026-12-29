@@ -1,4 +1,4 @@
-﻿"""Strava + Athletic.net Pro Upgrade Pack (Pure White #FFFFFF / Black #000000)."""
+﻿"""Running Rivals Pro Upgrade Pack (Pure White #FFFFFF / Black #000000)."""
 from datetime import datetime, timedelta
 import pandas as pd
 import streamlit as st
@@ -47,7 +47,7 @@ def inject_pro_css():
           .sap-badge-g { background: #007B33; color: #FFFFFF !important; border-color: #007B33; }
           .sap-badge-o { background: #FC4C02; color: #FFFFFF !important; border-color: #FC4C02; }
 
-          /* Strava-style activity card */
+          /* Activity-feed activity card */
           .sap-act {
             background: #FFFFFF;
             border: 1px solid #E5E7EB;
@@ -95,7 +95,7 @@ def inject_pro_css():
           .sap-val { font-size: 1.1rem; font-weight: 900; color: #000000 !important; }
           .sap-meta { font-size: 0.78rem; color: #000000 !important; opacity: 0.75; margin-top: 6px; }
 
-          /* Athletic.net compact table */
+          /* Running Rivals compact table */
           .sap-table {
             width: 100%;
             border-collapse: collapse;
@@ -146,17 +146,17 @@ def render_strava_anet_pro(conn, me: dict):
     my_name = me.get("display_name") or my_user or "Athlete"
     my_team = me.get("team") or "Unattached"
 
-    # Hero Strava + Athletic.net Hybrid Header
+    # Hero Running Rivals Hybrid Header
     st.markdown(
         f"""
         <div class="sap-shell sap-hero">
           <div>
             <div class="sap-brand">RUNNING<span class="g">RIVALS</span> <span class="o">PRO</span></div>
-            <div style="font-size:0.84rem;color:#000000;"><b>{my_name}</b> &nbsp;•&nbsp; {my_team} &nbsp;•&nbsp; Strava Feed × Athletic.net Stats</div>
+            <div style="font-size:0.84rem;color:#000000;"><b>{my_name}</b> &nbsp;•&nbsp; {my_team} &nbsp;•&nbsp; Run Log Feed × Running Rivals Stats</div>
           </div>
           <div>
-            <span class="sap-badge sap-badge-g">ATHLETIC.NET</span>
-            <span class="sap-badge sap-badge-o">STRAVA</span>
+            <span class="sap-badge sap-badge-g">TRACK & XC</span>
+            <span class="sap-badge sap-badge-o">RUN LOG</span>
             <span class="sap-badge">RIVALS</span>
           </div>
         </div>
@@ -165,12 +165,12 @@ def render_strava_anet_pro(conn, me: dict):
     )
 
     tab_feed, tab_ranks, tab_trends = st.tabs([
-        "🏃 Strava-Style Feed",
-        "🏆 Athletic.net Rankings",
+        "🏃 Activity Feed",
+        "🏆 Track & XC Rankings",
         "📊 4-Week Effort & Trends",
     ])
 
-    # ---- TAB 1: STRAVA-STYLE ACTIVITY FEED ----
+    # ---- TAB 1: RUN LOG-STYLE ACTIVITY FEED ----
     with tab_feed:
         c1, c2 = st.columns([2, 1])
         with c1:
@@ -230,7 +230,7 @@ def render_strava_anet_pro(conn, me: dict):
         if shown == 0:
             st.info("No matching runs found. Log a run above or clear your search!")
 
-    # ---- TAB 2: ATHLETIC.NET RANKINGS ----
+    # ---- TAB 2: TRACK & XC RANKINGS ----
     with tab_ranks:
         rng = st.radio("Window", ["Last 7 Days", "All-Time"], horizontal=True, key="sap_rng")
         if rng == "Last 7 Days":
