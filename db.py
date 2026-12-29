@@ -25,12 +25,14 @@ def get_conn():
     url = _clean_turso_url(os.environ.get("TURSO_DATABASE_URL", "")).strip()
     token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
     if HAS_LIBSQL and url and token:
-        conn = libsql.connect("local_replica.db", sync_url=url, auth_token=token)
         try:
-            conn.sync()
-        except Exception:
-            pass
-        return conn, True
+            # Direct Turso Cloud connection (bypasses deprecated embedded-replica sync)
+            conn = libsql.connect(url, auth_token=token)
+            return conn, True
+        except Exception as e:
+            print(f"[db] Turso direct connect failed ({e}), falling back to local SQLite.")
+            conn = sqlite3.connect("running_rivals.db", check_same_thread=False)
+            return conn, False
     conn = sqlite3.connect("running_rivals.db", check_same_thread=False)
     return conn, False
 
