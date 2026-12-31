@@ -15,6 +15,38 @@ import matcher
 import watch_sync
 
 st.set_page_config(page_title="Running Rivals", page_icon="🏃", layout="wide")
+
+# --- Clean & Larger Running Rivals Styling ---
+st.markdown("""
+<style>
+  .stMainBlockContainer {
+    max-width: 1180px;
+    padding-top: 2.2rem;
+    padding-bottom: 3.5rem;
+    padding-left: 2rem;
+    padding-right: 2rem;
+  }
+  /* Bigger, easier-to-tap top tabs */
+  button[data-baseweb="tab"] {
+    font-size: 1.08rem !important;
+    font-weight: 600 !important;
+    padding: 0.65rem 1.2rem !important;
+  }
+  /* Cleaner, roomier bordered cards */
+  div[data-testid="stVerticalBlockBorderWrapper"] {
+    border-radius: 14px !important;
+    padding: 1.1rem 1.25rem !important;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+  }
+  /* Slightly taller, cleaner buttons */
+  .stButton > button {
+    border-radius: 10px !important;
+    padding: 0.5rem 1.1rem !important;
+    font-weight: 600 !important;
+  }
+</style>
+""", unsafe_allow_html=True)
+
 strava_an_pack.inject_strava_an_polish()
 
 

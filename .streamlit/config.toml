@@ -1,4 +1,7 @@
 [theme]
+baseFontSize = 18
+paddingTop = 24
+paddingBottom = 48
 base = "light"
 primaryColor = "#007B33"
 backgroundColor = "#FFFFFF"
