@@ -135,8 +135,9 @@ def search_athletic_net_one_call(city: str, event_name: str, pr_str: str, gender
         f'"pr_display":"{target_disp}","pr_sec":{round(target_sec, 2)}}}]'
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     payload = {
+        "generationConfig": {"responseMimeType": "application/json"},
         "contents": [{"parts": [{"text": prompt}]}],
         "tools": [{"google_search": {}}],
         "generationConfig": {"temperature": 0.15},
@@ -174,7 +175,7 @@ def search_athletic_net_one_call(city: str, event_name: str, pr_str: str, gender
                 "source": "Athletic.net",
             })
         if not out:
-            LAST_ERROR = "Gemini returned no parseable athletes."
+            LAST_ERROR = f"Gemini returned no parseable athletes. Raw preview: {text[:160]!r}"
         return out[:limit]
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="ignore")[:220]
