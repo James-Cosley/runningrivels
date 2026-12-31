@@ -52,7 +52,7 @@ strava_an_pack.inject_strava_an_polish()
 
 st.markdown("""
 <style>
-  /* Clean white Strava + Athletic.net base */
+  /* Clean white Activity Feed + Official Stats base */
   html, body, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
     background-color: #FFFFFF !important;
     color: #111827 !important;
@@ -67,7 +67,7 @@ st.markdown("""
     padding-bottom: 3rem;
   }
 
-  /* Strava-style tabs */
+  /* Activity Feed-style tabs */
   button[data-baseweb="tab"] {
     font-weight: 700 !important;
     font-size: 0.95rem !important;
@@ -87,7 +87,7 @@ st.markdown("""
     box-shadow: 0 1px 3px rgba(17, 24, 39, 0.05) !important;
   }
 
-  /* Athletic.net-style PR & stat chips */
+  /* Official Stats-style PR & stat chips */
   .rr-chip {
     display: inline-block;
     background: #F3F4F6;
@@ -100,7 +100,7 @@ st.markdown("""
     margin-right: 6px;
   }
 
-  /* Strava orange primary buttons */
+  /* Activity Feed orange primary buttons */
   .stButton > button[kind="primary"] {
     background-color: #FC4C02 !important;
     color: #FFFFFF !important;
@@ -128,7 +128,7 @@ st.markdown("""
     font-weight: 600 !important;
   }
 
-  /* Clean Athletic.net data tables */
+  /* Clean Official Stats data tables */
   [data-testid="stDataFrame"] {
     border: 1px solid #E5E7EB;
     border-radius: 10px;
@@ -674,7 +674,7 @@ with tab_rivals:
     ev = mc1.selectbox("Event", matcher.EVENTS, index=5)
     my_col = matcher.EVENT_TO_DB_COL.get(ev, "pr_1600")
     pr_val = mc2.text_input("Your PR", value=me.get(my_col, "") or "5:00.00")
-    search_mode = mc3.selectbox("Source", ["Local DB (Instant • 0 Quota)", "Athletic.net (1 Gemini Call)"])
+    search_mode = mc3.selectbox("Source", ["Local DB (Instant • 0 Quota)", "Official Stats (1 Gemini Call)"])
 
     if st.button("Match Rivals", type="primary"):
         if search_mode.startswith("Local DB"):
@@ -682,7 +682,7 @@ with tab_rivals:
                 cur, me["username"], ev, pr_val, me.get("gender", "M")
             )
         else:
-            with st.spinner("Searching Athletic.net (1 call)..."):
+            with st.spinner("Searching Official Stats (1 call)..."):
                 found = matcher.search_athletic_net_one_call(me.get("city", ""), ev, pr_val, me.get("gender", "M"))
                 for f in found:
                     matcher.persist_external_rival(conn, is_turso, cur, f, db.hash_password, db.safe_sync)
@@ -1065,7 +1065,7 @@ with tab_profile:
         st.progress(pct)
 
     st.divider()
-    st.subheader("📥 Strava CSV Import & Data Export")
+    st.subheader("📥 Activity Feed CSV Import & Data Export")
     cur.execute(
         "SELECT run_date, title, distance_mi, duration_min, run_type, shoe_name, notes FROM runs WHERE username=? ORDER BY run_date DESC",
         (me["username"],),
@@ -1080,7 +1080,7 @@ with tab_profile:
             mime="text/csv",
         )
 
-    up_csv = st.file_uploader("Upload Strava activities.csv", type=["csv"])
+    up_csv = st.file_uploader("Upload Activity Feed activities.csv", type=["csv"])
     if up_csv is not None and st.button("Import Runs from CSV"):
         try:
             df = pd.read_csv(up_csv)
@@ -1089,7 +1089,7 @@ with tab_profile:
                 act_type = str(row.get("Activity Type", "")).lower()
                 if act_type and "run" not in act_type:
                     continue
-                r_title = str(row.get("Activity Name", "Strava Run"))
+                r_title = str(row.get("Activity Name", "Activity Feed Run"))
                 try:
                     d_parsed = pd.to_datetime(row.get("Activity Date")).date().isoformat()
                 except Exception:
@@ -1108,7 +1108,7 @@ with tab_profile:
                     continue
                 cur.execute(
                     "INSERT INTO runs (username, title, distance_mi, duration_min, run_type, notes, run_date, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                    (me["username"], r_title, round(dist_val, 2), round(max(1.0, dur_val), 1), "Easy", "Imported from Strava CSV", d_parsed, datetime.utcnow().isoformat()),
+                    (me["username"], r_title, round(dist_val, 2), round(max(1.0, dur_val), 1), "Easy", "Imported from Activity Feed CSV", d_parsed, datetime.utcnow().isoformat()),
                 )
                 imported += 1
             db.safe_sync(conn, is_turso)
@@ -1130,3 +1130,70 @@ strava_anet_50.render_sa50_pack(conn, me)
 account_manager.render_edit_profile(conn, me)
 
 strava_an_pack.render_footer()
+
+
+# --- Athletic Feed & Stats Theme ---
+st.markdown("""
+<style>
+  /* Crisp light neutral canvas with bold athletic orange accents */
+  .stApp {
+    background-color: #F7F7FA;
+  }
+  .stMainBlockContainer {
+    max-width: 1180px;
+    padding-top: 2rem;
+    padding-bottom: 3.5rem;
+    padding-left: 2rem;
+    padding-right: 2rem;
+  }
+  /* Bold tab bar with active orange underline */
+  div[data-baseweb="tab-list"] {
+    gap: 0.5rem;
+    border-bottom: 2px solid #E5E7EB;
+    padding-bottom: 0;
+  }
+  button[data-baseweb="tab"] {
+    font-size: 1.06rem !important;
+    font-weight: 700 !important;
+    color: #4B5563 !important;
+    padding: 0.7rem 1.25rem !important;
+    background: transparent !important;
+  }
+  button[data-baseweb="tab"][aria-selected="true"] {
+    color: #FC4C02 !important;
+    border-bottom: 3px solid #FC4C02 !important;
+  }
+  /* Crisp white cards with subtle border and lift */
+  div[data-testid="stVerticalBlockBorderWrapper"] {
+    background-color: #FFFFFF !important;
+    border: 1px solid #E5E7EB !important;
+    border-radius: 12px !important;
+    padding: 1.15rem 1.35rem !important;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05) !important;
+  }
+  /* Strong tabular-style metrics for PRs, splits, and points */
+  div[data-testid="stMetricValue"] {
+    font-weight: 800 !important;
+    font-variant-numeric: tabular-nums !important;
+    color: #111827 !important;
+  }
+  div[data-testid="stMetricLabel"] {
+    font-weight: 600 !important;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #6B7280 !important;
+  }
+  /* High-contrast primary buttons */
+  .stButton > button[kind="primary"] {
+    background-color: #FC4C02 !important;
+    border-color: #FC4C02 !important;
+    color: #FFFFFF !important;
+    font-weight: 700 !important;
+    border-radius: 8px !important;
+  }
+  .stButton > button {
+    border-radius: 8px !important;
+    font-weight: 600 !important;
+  }
+</style>
+""", unsafe_allow_html=True)

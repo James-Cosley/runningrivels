@@ -164,14 +164,14 @@ def compute_handicap(challenger_user: str, challenger_avg: float, rival_user: st
 def render_signup_athletic_link(conn, username: str):
     """Optional Athletic.net link step shown right after sign-up or in account setup."""
     ensure_challenge_tables(conn)
-    with st.expander("?? Link Your Athletic.net Profile (Optional)", expanded=False):
-        st.caption("Connect your Athletic.net athlete page so Running Rivals can sync your baseline PRs automatically. Source links stay hidden on rival cards.")
+    with st.expander("?? Link Your Athlete Profile (Optional)", expanded=False):
+        st.caption("Connect your official athlete page so Running Rivals can sync your baseline PRs automatically. Source links stay hidden on rival cards.")
         cur = conn.cursor()
         cur.execute("SELECT COALESCE(athletic_net_url, '') FROM users WHERE username = ?", (username,))
         row = cur.fetchone()
         curr_url = row[0] if row else ""
         with st.form("rr_link_anet_form"):
-            url_in = st.text_input("Athletic.net Profile URL or Athlete ID", value=curr_url, placeholder="https://www.athletic.net/athlete/...")
+            url_in = st.text_input("Athlete Profile URL or ID", value=curr_url, placeholder="https://www.athletic.net/athlete/...")
             if st.form_submit_button("Save Profile Link"):
                 cur.execute("UPDATE users SET athletic_net_url = ? WHERE username = ?", (url_in.strip(), username))
                 conn.commit()
@@ -246,7 +246,7 @@ def render_rival_challenges(conn, me: dict):
         with st.expander("? Challenge Any Rival", expanded=True):
             mode = st.radio(
                 "Who do you want to challenge?",
-                ["Existing Athlete", "Paste Athletic.net URL", "Someone New (Type Name & PR)"],
+                ["Existing Athlete", "Paste Profile URL", "Someone New (Type Name & PR)"],
                 horizontal=True,
                 key="rr_pick_mode",
             )
@@ -265,9 +265,9 @@ def render_rival_challenges(conn, me: dict):
                     pick_dn = st.selectbox("Choose Rival", list(cand_map.keys()))
                     rival_un = cand_map[pick_dn]
                     r_dn, r_pr, r_avg, _ = get_runner_stats(conn, rival_un, event_col)
-                elif mode == "Paste Athletic.net URL":
+                elif mode == "Paste Profile URL":
                     rival_anet_url = st.text_input(
-                        "Athletic.net Athlete URL",
+                        "Official Athlete Profile URL",
                         placeholder="https://www.athletic.net/athlete/12345678/track-and-field/",
                     ).strip()
                     fetched_id, fetched_name = (None, None)
@@ -319,9 +319,9 @@ def render_rival_challenges(conn, me: dict):
                 )
 
                 # Live handicap preview
-                h_sec, h_who, h_desc = 0.0, "even", "Enter baseline times for both runners to compute handicap."
+            h_sec, h_who, h_desc = 0.0, "even", "Enter baseline times for both runners to compute handicap."
                 if my_avg and r_avg:
-                    h_sec, h_who, h_desc = compute_handicap(my_user, my_avg, rival_un, r_avg)
+                h_sec, h_who, h_desc = compute_handicap(my_user, my_avg, rival_un, r_avg)
                     who_label = my_dn if h_who == my_user else (r_dn if h_who == rival_un else "Neither (Even)")
                     st.success(f"**Running Rivals Handicap:** {h_sec:.2f}s advantage to **{who_label}**")
                 else:
@@ -476,7 +476,7 @@ def render_prelogin_rival_picker():
     with st.container(border=True):
         mode = st.radio(
             "How do you want to add your rival?",
-            ["Paste Athletic.net URL", "Type Name & PR"],
+            ["Paste Profile URL", "Type Name & PR"],
             horizontal=True,
             key="rr_prelogin_mode",
         )
@@ -489,9 +489,9 @@ def render_prelogin_rival_picker():
                 ["1600m", "800m", "400m", "200m", "100m", "3200m", "5K XC"],
                 key="rr_pre_ev",
             )
-            if mode == "Paste Athletic.net URL":
+            if mode == "Paste Profile URL":
                 anet_url = st.text_input(
-                    "Athletic.net Athlete URL",
+                    "Official Athlete Profile URL",
                     placeholder="https://www.athletic.net/athlete/12345678/track-and-field/",
                     key="rr_pre_url",
                 ).strip()
