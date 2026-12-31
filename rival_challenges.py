@@ -89,6 +89,38 @@ def fmt_sec(sec: float | None) -> str:
     return f"{r:.2f}s"
 
 
+
+def extract_athletic_net_athlete(url: str) -> tuple[str | None, str | None]:
+    """Extracts (athlete_id, display_name) from an Athletic.net URL."""
+    import re
+    import urllib.request
+
+    if not url or "athletic.net" not in url.lower():
+        return None, None
+
+    m = re.search(r"/athlete/(\d+)", url)
+    athlete_id = m.group(1) if m else None
+
+    # Best-effort fetch of the athlete's name from the page <title>
+    display_name = None
+    try:
+        req = urllib.request.Request(
+            url.strip(),
+            headers={"User-Agent": "Mozilla/5.0 (compatible; RunningRivals/1.0)"},
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+        tm = re.search(r"<title>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+        if tm:
+            raw_title = tm.group(1).strip()
+            # Typically "First Last - Track & Field Profile - Athletic.net"
+            display_name = raw_title.split(" - ")[0].split(" | ")[0].strip()
+    except Exception:
+        display_name = None
+
+    return athlete_id, display_name
+
+
 def get_runner_stats(conn, username: str, event_col: str = "pr_1600"):
     """Returns (display_name, pr_sec, avg_sec, recent_races)."""
     cur = conn.cursor()
@@ -214,7 +246,7 @@ def render_rival_challenges(conn, me: dict):
         with st.expander("? Challenge Any Rival", expanded=True):
             mode = st.radio(
                 "Who do you want to challenge?",
-                ["Existing Athlete", "Someone New (Type Name & PR)"],
+                ["Existing Athlete", "Paste Athletic.net URL", "Someone New (Type Name & PR)"],
                 horizontal=True,
                 key="rr_pick_mode",
             )
@@ -228,10 +260,41 @@ def render_rival_challenges(conn, me: dict):
                 event_label = st.selectbox("Event", list(event_options.keys()))
                 event_col = event_options[event_label]
 
+                rival_anet_url = ""
                 if mode == "Existing Athlete" and cand_map:
                     pick_dn = st.selectbox("Choose Rival", list(cand_map.keys()))
                     rival_un = cand_map[pick_dn]
                     r_dn, r_pr, r_avg, _ = get_runner_stats(conn, rival_un, event_col)
+                elif mode == "Paste Athletic.net URL":
+                    rival_anet_url = st.text_input(
+                        "Athletic.net Athlete URL",
+                        placeholder="https://www.athletic.net/athlete/12345678/track-and-field/",
+                    ).strip()
+                    fetched_id, fetched_name = (None, None)
+                    if rival_anet_url:
+                        fetched_id, fetched_name = extract_athletic_net_athlete(rival_anet_url)
+                        if not fetched_id:
+                            st.warning("Paste a full Athletic.net athlete link containing `/athlete/<id>`.")
+                    custom_name = st.text_input(
+                        "Rival's Name (auto-filled when available)",
+                        value=fetched_name or "",
+                        placeholder="e.g., Jordan Smith",
+                    )
+                    custom_pr = st.text_input(
+                        f"Rival's {event_label} PR (or Avg Time)",
+                        placeholder="e.g., 4:38.00",
+                    )
+                    if custom_name.strip() and fetched_id:
+                        r_dn = custom_name.strip()
+                        rival_un = f"anet_{fetched_id}"
+                        r_pr = parse_time_to_sec(custom_pr)
+                        r_avg = r_pr
+                    elif custom_name.strip():
+                        r_dn = custom_name.strip()
+                        slug = "".join(ch.lower() for ch in r_dn if ch.isalnum() or ch == "_").strip("_") or "rival"
+                        rival_un = f"rival_{slug}"
+                        r_pr = parse_time_to_sec(custom_pr)
+                        r_avg = r_pr
                 else:
                     if mode == "Existing Athlete" and not cand_map:
                         st.caption("No other accounts yet?type anyone's name below.")
@@ -275,8 +338,8 @@ def render_rival_challenges(conn, me: dict):
                         if not cur.fetchone():
                             try:
                                 cur.execute(
-                                    f"INSERT INTO users (username, display_name, password_hash, {event_col}) VALUES (?, ?, '', ?)",
-                                    (rival_un, r_dn, fmt_sec(r_pr)),
+                                    f"INSERT INTO users (username, display_name, password_hash, {event_col}, athletic_net_url) VALUES (?, ?, '', ?, ?)",
+                                    (rival_un, r_dn, fmt_sec(r_pr), rival_anet_url if 'rival_anet_url' in locals() else ""),
                                 )
                             except Exception:
                                 pass
