@@ -313,69 +313,68 @@ def render_rival_challenges(conn, me: dict):
 
             _, my_pr, my_avg, _ = get_runner_stats(conn, my_user, event_col)
 
-                st.caption(
-                    f"**Your Stats:** PR {fmt_sec(my_pr)} ? Avg Baseline {fmt_sec(my_avg)}  |  "
-                    f"**{r_dn}:** PR {fmt_sec(r_pr)} ? Avg Baseline {fmt_sec(r_avg)}"
-                )
+            st.caption(
+                f"**Your Stats:** PR {fmt_sec(my_pr)} ? Avg Baseline {fmt_sec(my_avg)}  |  "
+                f"**{r_dn}:** PR {fmt_sec(r_pr)} ? Avg Baseline {fmt_sec(r_avg)}"
+            )
 
-                # Live handicap preview
+            # Live handicap preview
             h_sec, h_who, h_desc = 0.0, "even", "Enter baseline times for both runners to compute handicap."
-                if my_avg and r_avg:
+            if my_avg and r_avg:
                 h_sec, h_who, h_desc = compute_handicap(my_user, my_avg, rival_un, r_avg)
-                    who_label = my_dn if h_who == my_user else (r_dn if h_who == rival_un else "Neither (Even)")
-                    st.success(f"**Running Rivals Handicap:** {h_sec:.2f}s advantage to **{who_label}**")
+                who_label = my_dn if h_who == my_user else (r_dn if h_who == rival_un else "Neither (Even)")
+                st.success(f"**Running Rivals Handicap:** {h_sec:.2f}s advantage to **{who_label}**")
+            else:
+                st.info(h_desc)
+
+            if st.button("?? Send Challenge", type="primary"):
+                if not upcoming_race.strip():
+                    st.error("Enter an upcoming race name first.")
+                elif not (my_avg and r_avg):
+                    st.error("Both athletes need a valid PR or average race time for this event first.")
                 else:
-                    st.info(h_desc)
+                    # Auto-create athlete record if this is a custom/new rival
+                    cur.execute("SELECT 1 FROM users WHERE username = ?", (rival_un,))
+                    if not cur.fetchone():
+                        try:
+                            cur.execute(
+                                f"INSERT INTO users (username, display_name, password_hash, {event_col}, athletic_net_url) VALUES (?, ?, '', ?, ?)",
+                                (rival_un, r_dn, fmt_sec(r_pr), rival_anet_url if 'rival_anet_url' in locals() else ""),
+                            )
+                        except Exception:
+                            pass
+                    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+                    cur.execute(
+                        """
+                        INSERT INTO rival_challenges
+                        (challenger_username, rival_username, event_name, upcoming_race, upcoming_race_date,
+                         challenger_baseline_sec, rival_baseline_sec, handicap_sec, handicap_beneficiary, status, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+                        """,
+                        (my_user, rival_un, event_label, upcoming_race.strip(), upcoming_date.strip(),
+                         my_avg, r_avg, h_sec, h_who, now_str),
+                    )
+                    who_label = my_dn if h_who == my_user else (r_dn if h_who == rival_un else "Even match")
+                    cur.execute(
+                        """
+                        INSERT INTO rival_notifications
+                        (recipient_username, sender_username, sender_display_name, message, handicap_summary, is_read, created_at)
+                        VALUES (?, ?, ?, ?, ?, 0, ?)
+                        """,
+                        (
+                            rival_un, my_user, my_dn,
+                            f"{event_label} at {upcoming_race.strip()}",
+                            f"{h_sec:.2f}s head start to {who_label}",
+                            now_str,
+                        ),
+                    )
+                    conn.commit()
+                    st.success(f"Challenge sent to **{r_dn}**! They received a notification with the handicap.")
+                    st.rerun()
 
-                if st.button("?? Send Challenge", type="primary"):
-                    if not upcoming_race.strip():
-                        st.error("Enter an upcoming race name first.")
-                    elif not (my_avg and r_avg):
-                        st.error("Both athletes need a valid PR or average race time for this event first.")
-                    else:
-                        # Auto-create athlete record if this is a custom/new rival
-                        cur.execute("SELECT 1 FROM users WHERE username = ?", (rival_un,))
-                        if not cur.fetchone():
-                            try:
-                                cur.execute(
-                                    f"INSERT INTO users (username, display_name, password_hash, {event_col}, athletic_net_url) VALUES (?, ?, '', ?, ?)",
-                                    (rival_un, r_dn, fmt_sec(r_pr), rival_anet_url if 'rival_anet_url' in locals() else ""),
-                                )
-                            except Exception:
-                                pass
-                        now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-                        cur.execute(
-                            """
-                            INSERT INTO rival_challenges
-                            (challenger_username, rival_username, event_name, upcoming_race, upcoming_race_date,
-                             challenger_baseline_sec, rival_baseline_sec, handicap_sec, handicap_beneficiary, status, created_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
-                            """,
-                            (my_user, rival_un, event_label, upcoming_race.strip(), upcoming_date.strip(),
-                             my_avg, r_avg, h_sec, h_who, now_str),
-                        )
-                        who_label = my_dn if h_who == my_user else (r_dn if h_who == rival_un else "Even match")
-                        cur.execute(
-                            """
-                            INSERT INTO rival_notifications
-                            (recipient_username, sender_username, sender_display_name, message, handicap_summary, is_read, created_at)
-                            VALUES (?, ?, ?, ?, ?, 0, ?)
-                            """,
-                            (
-                                rival_un, my_user, my_dn,
-                                f"{event_label} at {upcoming_race.strip()}",
-                                f"{h_sec:.2f}s head start to {who_label}",
-                                now_str,
-                            ),
-                        )
-                        conn.commit()
-                        st.success(f"Challenge sent to **{r_dn}**! They received a notification with the handicap.")
-                        st.rerun()
+    st.warning("You have reached the maximum of **5 active challenges**. Remove a rival below to add a new one.")
 
-    else:
-        st.warning("You have reached the maximum of **5 active challenges**. Remove a rival below to add a new one.")
-
-    # --- Active Rivals, Season Status, Leaderboard & Remove Button ---
+# --- Active Rivals, Season Status, Leaderboard & Remove Button ---
     for cid, r_un, ev_name, up_race, up_date, my_base, r_base, h_sec, h_who in active_list:
         ev_col = {"1600m": "pr_1600", "800m": "pr_800", "400m": "pr_400", "200m": "pr_200", "100m": "pr_100", "3200m": "pr_3200", "5K XC": "pr_5k"}.get(ev_name, "pr_1600")
         r_dn, r_pr, r_avg, _ = get_runner_stats(conn, r_un, ev_col)
