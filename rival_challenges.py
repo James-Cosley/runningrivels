@@ -589,3 +589,50 @@ def save_pending_rival_if_any(conn, me: dict):
     conn.commit()
     st.session_state.pop("pending_rival", None)
     st.success(f"Saved **{r_dn}** as your rival!")
+def compute_mileage_handicap(
+    my_user: str,
+    my_baseline_mi: float,
+    rival_user: str,
+    rival_baseline_mi: float,
+    my_week_mi: float = 0.0,
+    rival_week_mi: float = 0.0,
+    cap_pct: float = 110.0,
+):
+    """Compare weekly mileage fairly using each runner's baseline (capped to prevent overtraining)."""
+    if my_baseline_mi <= 0 or rival_baseline_mi <= 0:
+        return {
+            "handicap_mi": 0.0,
+            "who": "even",
+            "my_score": 0.0,
+            "rival_score": 0.0,
+            "summary": "Log at least 1 week of mileage for both runners to set a handicap.",
+        }
+
+    # Mileage head start for the lower-volume runner
+    handicap_mi = round(abs(my_baseline_mi - rival_baseline_mi), 2)
+    if my_baseline_mi < rival_baseline_mi:
+        who = my_user
+    elif rival_baseline_mi < my_baseline_mi:
+        who = rival_user
+    else:
+        who = "even"
+
+    # Fair % of baseline score (capped at 110% so extra spikes don't earn bonus points)
+    my_score = round(min((my_week_mi / my_baseline_mi) * 100.0, cap_pct), 1)
+    rival_score = round(min((rival_week_mi / rival_baseline_mi) * 100.0, cap_pct), 1)
+
+    if who == "even":
+        summary = f"Even baselines ({my_baseline_mi:.1f} mi/wk) • Score capped at {cap_pct:.0f}% of baseline."
+    else:
+        summary = (
+            f"{handicap_mi:.1f} mi/wk handicap to **{who}** "
+            f"(scored as % of baseline, capped at {cap_pct:.0f}% to reward healthy training)."
+        )
+
+    return {
+        "handicap_mi": handicap_mi,
+        "who": who,
+        "my_score": my_score,
+        "rival_score": rival_score,
+        "summary": summary,
+    }
