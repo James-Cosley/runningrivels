@@ -191,9 +191,9 @@ def render_notifications(conn, username: str):
     if not notifs:
         return
     unread = sum(1 for n in notifs if n[5] == 0)
-    st.markdown(f"### ?? Notifications ({unread} new)")
+    st.markdown(f"### 🔔 Notifications ({unread} new)")
     for nid, s_dn, msg, h_sum, ts, is_read in notifs:
-        badge = "?? NEW" if is_read == 0 else "Read"
+        badge = "🔔 NEW" if is_read == 0 else "Read"
         st.info(f"**{badge}** • **{s_dn}** challenged you • {msg}\n\n**Handicap:** {h_sum} • *{ts}*")
     if unread > 0:
         if st.button("Mark Notifications Read", key="rr_mark_notifs_read"):
@@ -327,7 +327,7 @@ def render_rival_challenges(conn, me: dict):
             else:
                 st.info(h_desc)
 
-            if st.button("?? Send Challenge", type="primary"):
+            if st.button("⚔️ Send Challenge", type="primary"):
                 if not upcoming_race.strip():
                     st.error("Enter an upcoming race name first.")
                 elif not (my_avg and r_avg):

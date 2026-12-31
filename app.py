@@ -841,7 +841,7 @@ with tab_rank:
                 <div style="font-family:sans-serif;padding:8px 0;">
                   <div id="ltClock" style="font-size:28px;font-weight:700;font-variant-numeric:tabular-nums;margin-bottom:8px;">00:00.00</div>
                   <button id="ltStart" style="background:#fc4c02;color:#fff;border:none;border-radius:8px;padding:7px 14px;font-weight:700;cursor:pointer;">? Start</button>
-                  <button id="ltLap" style="background:#111827;color:#fff;border:none;border-radius:8px;padding:7px 14px;font-weight:700;cursor:pointer;margin-left:6px;">?? Lap</button>
+                  <button id="ltLap" style="background:#111827;color:#fff;border:none;border-radius:8px;padding:7px 14px;font-weight:700;cursor:pointer;margin-left:6px;">⏱️ Lap</button>
                   <button id="ltReset" style="background:#6b7280;color:#fff;border:none;border-radius:8px;padding:7px 14px;font-weight:700;cursor:pointer;margin-left:6px;">? Reset</button>
                   <ul id="ltLaps" style="margin:10px 0 0 0;padding-left:18px;font-size:13px;color:#111827;"></ul>
                 </div>
@@ -968,7 +968,7 @@ with tab_team:
     )
     _hype = cur.fetchone()
     if _hype:
-        st.success(f"?? **Team Hype MVP:** {_hype[0]} ({_hype[1]} reactions given!)")
+        st.success(f"🔥 **Team Hype MVP:** {_hype[0]} ({_hype[1]} reactions given!)")
 
     # Monthly Team Leader
     _month_prefix = datetime.utcnow().strftime("%Y-%m")
@@ -981,7 +981,7 @@ with tab_team:
     )
     _mo_rows = cur.fetchall()
     if _mo_rows:
-        with st.expander(f"?? {_month_prefix} Monthly Team Leaders"):
+        with st.expander(f"🏆 {_month_prefix} Monthly Team Leaders"):
             st.dataframe(
                 pd.DataFrame(_mo_rows, columns=["Athlete", "Monthly Miles"]),
                 use_container_width=True,
@@ -1065,7 +1065,7 @@ with tab_profile:
     _saved_prs = [(ev_n, me.get(matcher.EVENT_TO_DB_COL[ev_n], "")) for ev_n in matcher.EVENTS if me.get(matcher.EVENT_TO_DB_COL[ev_n], "")]
     if _saved_prs:
         _chips = " ".join(
-            f"<span class='rr-chip' style='background:#fff7ed;border:1px solid #fdba74;margin-bottom:4px;'>?? {ev_n}: <b>{val}</b></span>"
+            f"<span class='rr-chip' style='background:#fff7ed;border:1px solid #fdba74;margin-bottom:4px;'>🏅 {ev_n}: <b>{val}</b></span>"
             for ev_n, val in _saved_prs
         )
         st.markdown(f"<div style='margin-bottom:10px;'>{_chips}</div>", unsafe_allow_html=True)
