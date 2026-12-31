@@ -9,6 +9,7 @@ import anet_100_pack
 import strava_anet_pro
 import strava_anet_50
 import account_manager
+import rival_challenges
 import extras
 import matcher
 import watch_sync
@@ -1089,6 +1090,7 @@ strava_anet_pro.render_strava_anet_pro(conn, me)
 strava_anet_50.render_sa50_pack(conn, me)
 
 
+rival_challenges.render_rival_challenges(conn, me)
 account_manager.render_edit_profile(conn, me)
 
 strava_an_pack.render_footer()
