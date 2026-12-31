@@ -139,7 +139,7 @@ def get_runner_stats(conn, username: str, event_col: str = "pr_1600"):
     try:
         cur.execute(
             "SELECT race_name, race_date, challenger_time_sec FROM challenge_results "
-            "WHERE challenger_username = ? OR rival_username = ? ORDER BY id DESC LIMIT 5",
+            "WHERE challenger_username = • OR rival_username = • ORDER BY id DESC LIMIT 5",
             (username, username),
         )
         recent = cur.fetchall() or []
@@ -173,7 +173,7 @@ def render_signup_athletic_link(conn, username: str):
         with st.form("rr_link_anet_form"):
             url_in = st.text_input("Athlete Profile URL or ID", value=curr_url, placeholder="https://www.athletic.net/athlete/...")
             if st.form_submit_button("Save Profile Link"):
-                cur.execute("UPDATE users SET athletic_net_url = ? WHERE username = ?", (url_in.strip(), username))
+                cur.execute("UPDATE users SET athletic_net_url = • WHERE username = ?", (url_in.strip(), username))
                 conn.commit()
                 st.success("Profile linked! Your stats are ready for Rival Challenges.")
 
@@ -184,7 +184,7 @@ def render_notifications(conn, username: str):
     cur = conn.cursor()
     cur.execute(
         "SELECT id, sender_display_name, message, handicap_summary, created_at, is_read "
-        "FROM rival_notifications WHERE recipient_username = ? ORDER BY id DESC LIMIT 10",
+        "FROM rival_notifications WHERE recipient_username = • ORDER BY id DESC LIMIT 10",
         (username,),
     )
     notifs = cur.fetchall()
@@ -194,7 +194,7 @@ def render_notifications(conn, username: str):
     st.markdown(f"### ?? Notifications ({unread} new)")
     for nid, s_dn, msg, h_sum, ts, is_read in notifs:
         badge = "?? NEW" if is_read == 0 else "Read"
-        st.info(f"**{badge}** ? **{s_dn}** challenged you ? {msg}\n\n**Handicap:** {h_sum} ? *{ts}*")
+        st.info(f"**{badge}** • **{s_dn}** challenged you • {msg}\n\n**Handicap:** {h_sum} • *{ts}*")
     if unread > 0:
         if st.button("Mark Notifications Read", key="rr_mark_notifs_read"):
             cur.execute("UPDATE rival_notifications SET is_read = 1 WHERE recipient_username = ?", (username,))
@@ -217,7 +217,7 @@ def render_rival_challenges(conn, me: dict):
     cur.execute(
         "SELECT id, rival_username, event_name, upcoming_race, upcoming_race_date, "
         "challenger_baseline_sec, rival_baseline_sec, handicap_sec, handicap_beneficiary "
-        "FROM rival_challenges WHERE challenger_username = ? AND status = 'active' ORDER BY id DESC",
+        "FROM rival_challenges WHERE challenger_username = • AND status = 'active' ORDER BY id DESC",
         (my_user,),
     )
     active_list = cur.fetchall()
@@ -227,7 +227,7 @@ def render_rival_challenges(conn, me: dict):
     # --- Add / Challenge New Rival ---
     if len(active_list) < 5:
         cur.execute(
-            "SELECT username, COALESCE(display_name, username) FROM users WHERE username != ? ORDER BY display_name",
+            "SELECT username, COALESCE(display_name, username) FROM users WHERE username != • ORDER BY display_name",
             (my_user,),
         )
         candidates = cur.fetchall()
@@ -243,7 +243,7 @@ def render_rival_challenges(conn, me: dict):
             "5K XC": "pr_5k",
         }
 
-        with st.expander("? Challenge Any Rival", expanded=True):
+        with st.expander("➕ Challenge Any Rival", expanded=True):
             mode = st.radio(
                 "Who do you want to challenge?",
                 ["Existing Athlete", "Paste Profile URL", "Someone New (Type Name & PR)"],
@@ -314,8 +314,8 @@ def render_rival_challenges(conn, me: dict):
             _, my_pr, my_avg, _ = get_runner_stats(conn, my_user, event_col)
 
             st.caption(
-                f"**Your Stats:** PR {fmt_sec(my_pr)} ? Avg Baseline {fmt_sec(my_avg)}  |  "
-                f"**{r_dn}:** PR {fmt_sec(r_pr)} ? Avg Baseline {fmt_sec(r_avg)}"
+                f"**Your Stats:** PR {fmt_sec(my_pr)} • Avg Baseline {fmt_sec(my_avg)}  |  "
+                f"**{r_dn}:** PR {fmt_sec(r_pr)} • Avg Baseline {fmt_sec(r_avg)}"
             )
 
             # Live handicap preview
@@ -383,7 +383,7 @@ def render_rival_challenges(conn, me: dict):
 
         cur.execute(
             "SELECT race_name, race_date, challenger_time_sec, rival_time_sec, winner_username, pct_margin, points_awarded "
-            "FROM challenge_results WHERE challenge_id = ? ORDER BY id DESC",
+            "FROM challenge_results WHERE challenge_id = • ORDER BY id DESC",
             (cid,),
         )
         past_results = cur.fetchall()
@@ -395,7 +395,7 @@ def render_rival_challenges(conn, me: dict):
             with top1:
                 st.markdown(f"#### {my_dn} vs. **{r_dn}** ({ev_name})")
                 st.caption(
-                    f"**Next Race:** {up_race} ({up_date or 'TBD'})  ?  "
+                    f"**Next Race:** {up_race} ({up_date or 'TBD'})  •  "
                     f"**Handicap:** {h_sec:.2f}s to **{who_label}**"
                 )
             with top2:
@@ -446,24 +446,24 @@ def render_rival_challenges(conn, me: dict):
                         )
                         conn.commit()
                         win_dn = my_dn if winner == my_user else (r_dn if winner == r_un else "Tie")
-                        st.success(f"Winner: **{win_dn}** by **{pct:.1f}%** after handicap ? **+{pts} pts**!")
+                        st.success(f"Winner: **{win_dn}** by **{pct:.1f}%** after handicap • **+{pts} pts**!")
                         st.rerun()
 
             if past_results:
                 st.markdown("**Previous Races**")
                 for rn, rd, tm, tr, wu, pm, pt in past_results:
                     w_label = my_dn if wu == my_user else (r_dn if wu == r_un else "Tie")
-                    st.write(f"- **{rn}** ({rd or '?'}) ? You: `{fmt_sec(tm)}` vs {r_dn}: `{fmt_sec(tr)}` ? **{w_label}** (+{pt} pts, {pm:.1f}% margin)")
+                    st.write(f"- **{rn}** ({rd or '?'}) • You: `{fmt_sec(tm)}` vs {r_dn}: `{fmt_sec(tr)}` • **{w_label}** (+{pt} pts, {pm:.1f}% margin)")
 
 def render_prelogin_rival_picker():
     """Shows a 'Find Your Rival' card before login and saves choice in session_state."""
-    st.markdown("## ?? Find Your Rival First")
+    st.markdown("## ⚔️ Find Your Rival First")
     st.caption("Pick who you want to race, then log in or sign up to save them and unlock your handicap.")
 
     pending = st.session_state.get("pending_rival")
     if pending:
         st.success(
-            f"**Rival ready to save:** {pending['name']} ? "
+            f"**Rival ready to save:** {pending['name']} • "
             f"{pending['event']} baseline: **{pending['pr']}** "
             f"(Race: {pending['race'] or 'TBD'})"
         )

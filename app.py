@@ -225,7 +225,7 @@ def get_weekly_crown():
     mon_str, sun_str = db.current_week_bounds()
     cur.execute(
         """SELECT username, COALESCE(SUM(distance_mi), 0) AS total
-           FROM runs WHERE run_date BETWEEN ? AND ?
+           FROM runs WHERE run_date BETWEEN • AND ?
            GROUP BY username ORDER BY total DESC LIMIT 1""",
         (mon_str, sun_str),
     )
@@ -237,7 +237,7 @@ def render_heatmap(username: str):
     today = datetime.utcnow().date()
     start = today - timedelta(days=83)
     cur.execute(
-        "SELECT run_date, SUM(distance_mi) FROM runs WHERE username=? AND run_date >= ? GROUP BY run_date",
+        "SELECT run_date, SUM(distance_mi) FROM runs WHERE username=? AND run_date >= • GROUP BY run_date",
         (username, start.isoformat()),
     )
     day_map = {r[0]: float(r[1] or 0) for r in cur.fetchall()}
@@ -303,7 +303,7 @@ def auth_screen():
         st.markdown("## ?? Running Rivals")
         rival_challenges.render_prelogin_rival_picker()
         st.divider()
-        st.caption("Sign In ? Activity Feed ? Official PRs ? Rival Battles")
+        st.caption("Sign In • Activity Feed • Official PRs • Rival Battles")
         if crew_prefill:
             st.success(f"You were invited to join **{crew_prefill}**! Create your account below.")
 
@@ -360,7 +360,7 @@ def auth_screen():
         st.markdown(
             """
             <div class="rr-auth-footer">
-              Copyright ? 2026 Running Rivals<br>
+              Copyright • 2026 Running Rivals<br>
               Terms of Use &nbsp;?&nbsp; Privacy Policy &nbsp;?&nbsp; Security
             </div>
             """,
@@ -373,7 +373,7 @@ try:
     _qp = st.query_params
     _tok = str(_qp.get("sync_token", "")).strip()
     if _tok:
-        cur.execute("SELECT username FROM users WHERE sync_token = ? LIMIT 1", (_tok,))
+        cur.execute("SELECT username FROM users WHERE sync_token = • LIMIT 1", (_tok,))
         _u_row = cur.fetchone()
         if _u_row:
             _w_user = _u_row[0]
@@ -395,7 +395,7 @@ try:
                         (_w_user, _w_title, _w_dist, _w_min, "Easy", "Synced via Apple Watch Shortcut", _w_date, datetime.utcnow().isoformat()),
                     )
                     db.safe_sync(conn, is_turso)
-                    st.success(f"? Apple Watch run logged for **{_w_user}**: **{_w_title}** ({_w_dist:.2f} mi ? {_w_min:.1f} min)!")
+                    st.success(f"? Apple Watch run logged for **{_w_user}**: **{_w_title}** ({_w_dist:.2f} mi • {_w_min:.1f} min)!")
         else:
             st.warning("? Invalid Apple Watch sync_token.")
 except Exception as _we:
@@ -426,7 +426,7 @@ with h_right:
         st.rerun()
 
 cur.execute(
-    "SELECT from_user, message, created_at FROM nudges WHERE to_user = ? ORDER BY id DESC LIMIT 2",
+    "SELECT from_user, message, created_at FROM nudges WHERE to_user = • ORDER BY id DESC LIMIT 2",
     (me["username"],),
 )
 for n_from, n_msg, n_dt in cur.fetchall():
@@ -470,7 +470,7 @@ with tab_feed:
             fc4, fc5, fc6 = st.columns(3)
             rtype = fc4.selectbox("Type", ["Easy", "Workout", "Long Run", "Tempo", "Race", "Recovery"])
             rdate = fc5.date_input("Date", value=datetime.utcnow().date())
-            cur.execute("SELECT name FROM shoes WHERE username = ? AND retired = 0", (me["username"],))
+            cur.execute("SELECT name FROM shoes WHERE username = • AND retired = 0", (me["username"],))
             shoe_opts = [""] + [r[0] for r in cur.fetchall()]
             shoe = fc6.selectbox("Shoe", shoe_opts)
             group_tags = st.text_input("Run With (Group Tags)", placeholder="e.g. alex, maya", key="run_group_tags")
@@ -519,7 +519,7 @@ with tab_feed:
                 pass
         r_cols = st.columns([1, 1, 1, 1, 4])
         for idx, em in enumerate(["🔥", "⚡", "👏", "💪"]):
-            cur.execute("SELECT COUNT(*) FROM kudos WHERE run_id = ? AND emoji = ?", (rid, em))
+            cur.execute("SELECT COUNT(*) FROM kudos WHERE run_id = • AND emoji = ?", (rid, em))
             cnt = cur.fetchone()[0]
             if r_cols[idx].button(f"{em} {cnt}", key=f"k_{rid}_{em}"):
                 try:
@@ -544,7 +544,7 @@ with tab_feed:
                         db.safe_sync(conn, is_turso)
                         st.rerun()
 
-        cur.execute("SELECT username, body FROM run_comments WHERE run_id = ? ORDER BY id ASC LIMIT 5", (rid,))
+        cur.execute("SELECT username, body FROM run_comments WHERE run_id = • ORDER BY id ASC LIMIT 5", (rid,))
         cmts = cur.fetchall()
         with st.expander(f"💬 Comments ({len(cmts)})"):
             for cu, cb in cmts:
@@ -697,7 +697,7 @@ with tab_rivals:
             f"• Gap: `{m['diff']:+.2f}s` • _{m['source']}_"
         )
         if col_b.button("Lock Rival", key=f"lock_{idx}_{m['username']}"):
-            cur.execute("UPDATE users SET active_rival = ? WHERE username = ?", (m["username"], me["username"]))
+            cur.execute("UPDATE users SET active_rival = • WHERE username = ?", (m["username"], me["username"]))
             db.safe_sync(conn, is_turso)
             st.success(f"Locked {m['display_name']} as your rival!")
             st.rerun()
@@ -709,7 +709,7 @@ with tab_rank:
         """SELECT u.username, COALESCE(NULLIF(u.team,''),'Independent'),
                   COALESCE(SUM(r.distance_mi), 0) AS wk_mi
            FROM users u
-           LEFT JOIN runs r ON u.username = r.username AND r.run_date BETWEEN ? AND ?
+           LEFT JOIN runs r ON u.username = r.username AND r.run_date BETWEEN • AND ?
            GROUP BY u.username, u.team
            ORDER BY wk_mi DESC
            LIMIT 25""",
@@ -764,7 +764,7 @@ with tab_rank:
                     beep(880, 0.18);
                     timer = setInterval(() => {{
                       beat++;
-                      beep(beat % 2 === 0 ? 880 : 660, 0.15);
+                      beep(beat % 2 === 0 • 880 : 660, 0.15);
                     }}, {int(interval_sec * 1000)});
                   }};
                   document.getElementById("stopP").onclick = () => {{
@@ -888,7 +888,7 @@ with tab_team:
     cur.execute(
         """SELECT COALESCE(SUM(r.distance_mi), 0)
            FROM runs r JOIN users u ON r.username = u.username
-           WHERE u.team = ? AND r.run_date BETWEEN ? AND ?""",
+           WHERE u.team = • AND r.run_date BETWEEN • AND ?""",
         (my_team, mon_str, sun_str),
     )
     crew_done = float(cur.fetchone()[0] or 0.0)
@@ -918,7 +918,7 @@ with tab_team:
     cur.execute(
         """SELECT u.username, COALESCE(SUM(r.distance_mi), 0) AS mo_mi
            FROM users u JOIN runs r ON u.username = r.username
-           WHERE u.team = ? AND r.run_date LIKE ?
+           WHERE u.team = • AND r.run_date LIKE ?
            GROUP BY u.username ORDER BY mo_mi DESC LIMIT 5""",
         (my_team, f"{_month_prefix}%"),
     )
