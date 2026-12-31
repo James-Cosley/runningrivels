@@ -269,7 +269,7 @@ def auth_screen():
     _, center, _ = st.columns([1, 2, 1])
     with center:
         st.markdown("## ?? Running Rivals")
-        st.caption("Sign In ? Strava feed ? Athletic.net PRs ? Rival battles")
+        st.caption("Sign In ? Activity Feed ? Official PRs ? Rival Battles")
         if crew_prefill:
             st.success(f"You were invited to join **{crew_prefill}**! Create your account below.")
 
@@ -372,7 +372,6 @@ if "user" not in st.session_state:
     st.stop()
 
 me = get_user(st.session_state["user"])
-rival_challenges.render_rival_challenges(conn, me)
 if not me:
     st.session_state.pop("user", None)
     st.rerun()
@@ -529,6 +528,8 @@ with tab_feed:
 
 # ==================== TAB 2: RIVALS ====================
 with tab_rivals:
+    rival_challenges.render_rival_challenges(conn, me)
+    st.divider()
     st.subheader("Head-to-Head Weekly Battle")
     rival_name = me["active_rival"]
     if rival_name:
