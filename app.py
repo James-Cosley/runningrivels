@@ -10,6 +10,7 @@ import strava_anet_pro
 import strava_anet_50
 import account_manager
 import rival_challenges
+from rival_challenges import compute_mileage_handicap
 import extras
 import matcher
 import watch_sync
@@ -735,6 +736,45 @@ with tab_rank:
     lb_rows = cur.fetchall()
     if lb_rows:
         st.dataframe(pd.DataFrame(lb_rows, columns=["Athlete", "Team", "Weekly Miles"]), use_container_width=True, hide_index=True)
+
+        # Handicapped Weekly Mileage Score (% of 4-week baseline, capped at 110%)
+        st.markdown("#### ⚖️ Handicapped Weekly Mileage Leaderboard")
+        st.caption("Scored as % of each runner's 4-week average baseline (capped at 110% to reward healthy consistency).")
+        _h_rows = []
+        _my_base_row = cur.execute(
+            "SELECT COALESCE(SUM(distance_mi), 0) / 4.0 FROM runs WHERE username = ? AND run_date >= date('now', '-28 days')",
+            (me["username"],),
+        ).fetchone()
+        _my_base = float(_my_base_row[0]) if _my_base_row and _my_base_row[0] else 10.0
+        _my_wk_row = cur.execute(
+            "SELECT COALESCE(SUM(distance_mi), 0) FROM runs WHERE username = ? AND run_date >= date('now', '-7 days')",
+            (me["username"],),
+        ).fetchone()
+        _my_wk = float(_my_wk_row[0]) if _my_wk_row and _my_wk_row[0] else 0.0
+
+        _all_users = cur.execute("SELECT username, COALESCE(display_name, username) FROM users").fetchall()
+        for _u, _dn in _all_users:
+            _b_row = cur.execute(
+                "SELECT COALESCE(SUM(distance_mi), 0) / 4.0 FROM runs WHERE username = ? AND run_date >= date('now', '-28 days')",
+                (_u,),
+            ).fetchone()
+            _u_base = float(_b_row[0]) if _b_row and _b_row[0] else 10.0
+            _w_row = cur.execute(
+                "SELECT COALESCE(SUM(distance_mi), 0) FROM runs WHERE username = ? AND run_date >= date('now', '-7 days')",
+                (_u,),
+            ).fetchone()
+            _u_wk = float(_w_row[0]) if _w_row and _w_row[0] else 0.0
+            _hc = compute_mileage_handicap(me["username"], _my_base, _u, _u_base, _my_wk, _u_wk)
+            _h_rows.append({
+                "Runner": _dn,
+                "This Week (mi)": round(_u_wk, 2),
+                "4-Wk Avg (mi/wk)": round(_u_base, 1),
+                "Handicap Score (%)": _hc["rival_score"],
+            })
+        if _h_rows:
+            _h_rows.sort(key=lambda x: x["Handicap Score (%)"], reverse=True)
+            st.dataframe(_h_rows, use_container_width=True, hide_index=True)
+
 
     st.divider()
     st.subheader("⏱️ Race Split & Training Pace Zones")
