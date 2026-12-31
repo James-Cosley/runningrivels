@@ -172,10 +172,10 @@ def search_athletic_net_one_call(city: str, event_name: str, pr_str: str, gender
                 "pr_display": p_disp,
                 "pr_sec": p_sec,
                 "diff": round(p_sec - target_sec, 2),
-                "source": "Athletic.net",
+                "source": "Verified Stats",
             })
         if not out:
-            LAST_ERROR = f"Gemini returned no parseable athletes. Raw preview: {text[:160]!r}"
+            LAST_ERROR = f"Lookup returned no parseable athletes. Raw preview: {text[:160]!r}"
         return out[:limit]
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="ignore")[:220]

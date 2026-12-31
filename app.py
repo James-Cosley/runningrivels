@@ -692,7 +692,7 @@ with tab_rivals:
     ev = mc1.selectbox("Event", matcher.EVENTS, index=5)
     my_col = matcher.EVENT_TO_DB_COL.get(ev, "pr_1600")
     pr_val = mc2.text_input("Your PR", value=me.get(my_col, "") or "5:00.00")
-    search_mode = mc3.selectbox("Source", ["Local DB (Instant • 0 Quota)", "Official Stats (1 Gemini Call)"])
+    search_mode = mc3.selectbox("Source", ["Local DB (Instant • 0 Quota)", "Official Stats (Web Lookup)"])
 
     if st.button("Match Rivals", type="primary"):
         if search_mode.startswith("Local DB"):

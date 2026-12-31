@@ -171,7 +171,7 @@ def render_signup_athletic_link(conn, username: str):
         row = cur.fetchone()
         curr_url = row[0] if row else ""
         with st.form("rr_link_anet_form"):
-            url_in = st.text_input("Athlete Profile URL or ID", value=curr_url, placeholder="https://www.athletic.net/athlete/...")
+            url_in = st.text_input("Athlete Profile URL or ID", value=curr_url, placeholder="https://example.com/athlete/...")
             if st.form_submit_button("Save Profile Link"):
                 cur.execute("UPDATE users SET athletic_net_url = ? WHERE username = ?", (url_in.strip(), username))
                 conn.commit()
@@ -268,13 +268,13 @@ def render_rival_challenges(conn, me: dict):
                 elif mode == "Paste Profile URL":
                     rival_anet_url = st.text_input(
                         "Official Athlete Profile URL",
-                        placeholder="https://www.athletic.net/athlete/12345678/track-and-field/",
+                        placeholder="https://example.com/athlete/12345678/",
                     ).strip()
                     fetched_id, fetched_name = (None, None)
                     if rival_anet_url:
                         fetched_id, fetched_name = extract_athletic_net_athlete(rival_anet_url)
                         if not fetched_id:
-                            st.warning("Paste a full Athletic.net athlete link containing `/athlete/<id>`.")
+                            st.warning("Paste a full athlete profile link containing `/athlete/<id>`.")
                     custom_name = st.text_input(
                         "Rival's Name (auto-filled when available)",
                         value=fetched_name or "",
@@ -491,7 +491,7 @@ def render_prelogin_rival_picker():
             if mode == "Paste Profile URL":
                 anet_url = st.text_input(
                     "Official Athlete Profile URL",
-                    placeholder="https://www.athletic.net/athlete/12345678/track-and-field/",
+                    placeholder="https://example.com/athlete/12345678/",
                     key="rr_pre_url",
                 ).strip()
                 if anet_url:
