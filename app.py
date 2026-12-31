@@ -323,14 +323,12 @@ def auth_screen():
         with st.container(border=True):
             pv1, pv2, pv3 = st.columns([2, 1, 2])
             with pv1:
-                st.markdown("**Alex R.**
-        5K PR: `19:45` • 4-wk avg: `28.0 mi/wk`")
+                st.markdown("**Alex R.**\n5K PR: `19:45` • 4-wk avg: `28.0 mi/wk`")
                 st.progress(0.96, text="Weekly Score: 96% of baseline (27.0 mi)")
             with pv2:
                 st.markdown("<div style='text-align:center;font-weight:800;font-size:1.1rem;padding-top:12px;'>⚔️ VS</div>", unsafe_allow_html=True)
             with pv3:
-                st.markdown("**Jordan K.**
-        5K PR: `21:10` • 4-wk avg: `18.0 mi/wk`")
+                st.markdown("**Jordan K.**\n5K PR: `21:10` • 4-wk avg: `18.0 mi/wk`")
                 st.progress(1.0, text="Weekly Score: 100% of baseline (18.0 mi)")
             st.caption("⚖️ **Fair Play Handicap:** Jordan leads 100% to 96% by hitting baseline consistently — scores cap at **110%** to reward steady, healthy training.")
 
