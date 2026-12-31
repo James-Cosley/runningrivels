@@ -211,20 +211,44 @@ def render_rival_challenges(conn, me: dict):
             "5K XC": "pr_5k",
         }
 
-        if cand_map:
-            with st.expander("? Challenge a Rival", expanded=True):
-                c1, c2 = st.columns(2)
-                with c1:
+        with st.expander("? Challenge Any Rival", expanded=True):
+            mode = st.radio(
+                "Who do you want to challenge?",
+                ["Existing Athlete", "Someone New (Type Name & PR)"],
+                horizontal=True,
+                key="rr_pick_mode",
+            )
+            c1, c2 = st.columns(2)
+            rival_un = ""
+            r_dn = ""
+            r_pr = None
+            r_avg = None
+
+            with c1:
+                event_label = st.selectbox("Event", list(event_options.keys()))
+                event_col = event_options[event_label]
+
+                if mode == "Existing Athlete" and cand_map:
                     pick_dn = st.selectbox("Choose Rival", list(cand_map.keys()))
                     rival_un = cand_map[pick_dn]
-                    event_label = st.selectbox("Event", list(event_options.keys()))
-                    event_col = event_options[event_label]
-                with c2:
-                    upcoming_race = st.text_input("Upcoming Race Name", placeholder="e.g., League Meet #2")
-                    upcoming_date = st.text_input("Race Date", placeholder="e.g., 2027-03-14")
+                    r_dn, r_pr, r_avg, _ = get_runner_stats(conn, rival_un, event_col)
+                else:
+                    if mode == "Existing Athlete" and not cand_map:
+                        st.caption("No other accounts yet?type anyone's name below.")
+                    custom_name = st.text_input("Rival's Name", placeholder="e.g., Alex Rivera")
+                    custom_pr = st.text_input(f"Rival's {event_label} PR (or Avg Time)", placeholder="e.g., 4:38.00")
+                    if custom_name.strip():
+                        r_dn = custom_name.strip()
+                        slug = "".join(ch.lower() for ch in r_dn if ch.isalnum() or ch == "_").strip("_") or "rival"
+                        rival_un = f"rival_{slug}"
+                        r_pr = parse_time_to_sec(custom_pr)
+                        r_avg = r_pr
 
-                _, my_pr, my_avg, _ = get_runner_stats(conn, my_user, event_col)
-                r_dn, r_pr, r_avg, _ = get_runner_stats(conn, rival_un, event_col)
+            with c2:
+                upcoming_race = st.text_input("Upcoming Race Name", placeholder="e.g., League Meet #2")
+                upcoming_date = st.text_input("Race Date", placeholder="e.g., 2027-03-14")
+
+            _, my_pr, my_avg, _ = get_runner_stats(conn, my_user, event_col)
 
                 st.caption(
                     f"**Your Stats:** PR {fmt_sec(my_pr)} ? Avg Baseline {fmt_sec(my_avg)}  |  "
@@ -246,6 +270,16 @@ def render_rival_challenges(conn, me: dict):
                     elif not (my_avg and r_avg):
                         st.error("Both athletes need a valid PR or average race time for this event first.")
                     else:
+                        # Auto-create athlete record if this is a custom/new rival
+                        cur.execute("SELECT 1 FROM users WHERE username = ?", (rival_un,))
+                        if not cur.fetchone():
+                            try:
+                                cur.execute(
+                                    f"INSERT INTO users (username, display_name, password_hash, {event_col}) VALUES (?, ?, '', ?)",
+                                    (rival_un, r_dn, fmt_sec(r_pr)),
+                                )
+                            except Exception:
+                                pass
                         now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
                         cur.execute(
                             """
@@ -274,8 +308,7 @@ def render_rival_challenges(conn, me: dict):
                         conn.commit()
                         st.success(f"Challenge sent to **{r_dn}**! They received a notification with the handicap.")
                         st.rerun()
-        else:
-            st.info("No other athletes found yet?invite teammates to join runningrivals.net!")
+
     else:
         st.warning("You have reached the maximum of **5 active challenges**. Remove a rival below to add a new one.")
 
