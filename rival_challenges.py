@@ -455,3 +455,138 @@ def render_rival_challenges(conn, me: dict):
                 for rn, rd, tm, tr, wu, pm, pt in past_results:
                     w_label = my_dn if wu == my_user else (r_dn if wu == r_un else "Tie")
                     st.write(f"- **{rn}** ({rd or '?'}) ? You: `{fmt_sec(tm)}` vs {r_dn}: `{fmt_sec(tr)}` ? **{w_label}** (+{pt} pts, {pm:.1f}% margin)")
+
+def render_prelogin_rival_picker():
+    """Shows a 'Find Your Rival' card before login and saves choice in session_state."""
+    st.markdown("## ?? Find Your Rival First")
+    st.caption("Pick who you want to race, then log in or sign up to save them and unlock your handicap.")
+
+    pending = st.session_state.get("pending_rival")
+    if pending:
+        st.success(
+            f"**Rival ready to save:** {pending['name']} ? "
+            f"{pending['event']} baseline: **{pending['pr']}** "
+            f"(Race: {pending['race'] or 'TBD'})"
+        )
+        if st.button("Change Rival", key="rr_change_pending"):
+            st.session_state.pop("pending_rival", None)
+            st.rerun()
+        return
+
+    with st.container(border=True):
+        mode = st.radio(
+            "How do you want to add your rival?",
+            ["Paste Athletic.net URL", "Type Name & PR"],
+            horizontal=True,
+            key="rr_prelogin_mode",
+        )
+        c1, c2 = st.columns(2)
+        anet_url = ""
+        fetched_id, fetched_name = None, None
+        with c1:
+            event_label = st.selectbox(
+                "Event",
+                ["1600m", "800m", "400m", "200m", "100m", "3200m", "5K XC"],
+                key="rr_pre_ev",
+            )
+            if mode == "Paste Athletic.net URL":
+                anet_url = st.text_input(
+                    "Athletic.net Athlete URL",
+                    placeholder="https://www.athletic.net/athlete/12345678/track-and-field/",
+                    key="rr_pre_url",
+                ).strip()
+                if anet_url:
+                    fetched_id, fetched_name = extract_athletic_net_athlete(anet_url)
+            r_name = st.text_input(
+                "Rival's Name",
+                value=fetched_name or "",
+                placeholder="e.g., Jordan Smith",
+                key="rr_pre_name",
+            ).strip()
+        with c2:
+            r_pr = st.text_input(
+                f"Rival's {event_label} PR / Avg Time",
+                placeholder="e.g., 4:38.00",
+                key="rr_pre_pr",
+            ).strip()
+            r_race = st.text_input(
+                "Upcoming Race (Optional)",
+                placeholder="e.g., League Meet #2",
+                key="rr_pre_race",
+            ).strip()
+
+        if st.button("Log In / Sign Up to Save This Rival", type="primary", key="rr_pre_save"):
+            if not r_name or not parse_time_to_sec(r_pr):
+                st.error("Enter your rival's name and a valid PR/avg time (like 4:38.00).")
+            else:
+                slug = "".join(ch.lower() for ch in r_name if ch.isalnum() or ch == "_").strip("_") or "rival"
+                rival_un = f"anet_{fetched_id}" if fetched_id else f"rival_{slug}"
+                st.session_state["pending_rival"] = {
+                    "username": rival_un,
+                    "name": r_name,
+                    "event": event_label,
+                    "pr": r_pr,
+                    "race": r_race or "Next Race",
+                    "anet_url": anet_url,
+                }
+                st.session_state["show_auth"] = True
+                st.rerun()
+
+
+def save_pending_rival_if_any(conn, me: dict):
+    """Automatically saves st.session_state['pending_rival'] once the user logs in or signs up."""
+    pending = st.session_state.get("pending_rival")
+    if not pending or not me:
+        return
+    ensure_challenge_tables(conn)
+    cur = conn.cursor()
+    my_user = me.get("username", "")
+    my_dn = me.get("display_name") or my_user
+    ev_label = pending["event"]
+    ev_col = {
+        "1600m": "pr_1600", "800m": "pr_800", "400m": "pr_400",
+        "200m": "pr_200", "100m": "pr_100", "3200m": "pr_3200", "5K XC": "pr_5k",
+    }.get(ev_label, "pr_1600")
+
+    r_un = pending["username"]
+    r_dn = pending["name"]
+    r_sec = parse_time_to_sec(pending["pr"]) or 0.0
+    r_url = pending.get("anet_url", "")
+
+    # Auto-create lightweight rival record if not already in users
+    cur.execute("SELECT 1 FROM users WHERE username = ?", (r_un,))
+    if not cur.fetchone():
+        try:
+            cur.execute(
+                f"INSERT INTO users (username, display_name, password_hash, {ev_col}, athletic_net_url) VALUES (?, ?, '', ?, ?)",
+                (r_un, r_dn, fmt_sec(r_sec), r_url),
+            )
+        except Exception:
+            pass
+
+    _, _, my_avg, _ = get_runner_stats(conn, my_user, ev_col)
+    base_me = my_avg or r_sec
+    h_sec, h_who, _ = compute_handicap(my_user, base_me, r_un, r_sec)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    cur.execute(
+        """
+        INSERT INTO rival_challenges
+        (challenger_username, rival_username, event_name, upcoming_race, upcoming_race_date,
+         challenger_baseline_sec, rival_baseline_sec, handicap_sec, handicap_beneficiary, status, created_at)
+        VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, 'active', ?)
+        """,
+        (my_user, r_un, ev_label, pending["race"], base_me, r_sec, h_sec, h_who, now_str),
+    )
+    who_label = my_dn if h_who == my_user else (r_dn if h_who == r_un else "Even match")
+    cur.execute(
+        """
+        INSERT INTO rival_notifications
+        (recipient_username, sender_username, sender_display_name, message, handicap_summary, is_read, created_at)
+        VALUES (?, ?, ?, ?, ?, 0, ?)
+        """,
+        (r_un, my_user, my_dn, f"{ev_label} at {pending['race']}", f"{h_sec:.2f}s head start to {who_label}", now_str),
+    )
+    conn.commit()
+    st.session_state.pop("pending_rival", None)
+    st.success(f"Saved **{r_dn}** as your rival!")

@@ -269,6 +269,8 @@ def auth_screen():
     _, center, _ = st.columns([1, 2, 1])
     with center:
         st.markdown("## ?? Running Rivals")
+        rival_challenges.render_prelogin_rival_picker()
+        st.divider()
         st.caption("Sign In ? Activity Feed ? Official PRs ? Rival Battles")
         if crew_prefill:
             st.success(f"You were invited to join **{crew_prefill}**! Create your account below.")
@@ -528,6 +530,7 @@ with tab_feed:
 
 # ==================== TAB 2: RIVALS ====================
 with tab_rivals:
+    rival_challenges.save_pending_rival_if_any(conn, me)
     rival_challenges.render_rival_challenges(conn, me)
     st.divider()
     st.subheader("Head-to-Head Weekly Battle")
