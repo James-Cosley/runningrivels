@@ -372,6 +372,7 @@ if "user" not in st.session_state:
     st.stop()
 
 me = get_user(st.session_state["user"])
+rival_challenges.render_rival_challenges(conn, me)
 if not me:
     st.session_state.pop("user", None)
     st.rerun()
@@ -1090,7 +1091,6 @@ strava_anet_pro.render_strava_anet_pro(conn, me)
 strava_anet_50.render_sa50_pack(conn, me)
 
 
-rival_challenges.render_rival_challenges(conn, me)
 account_manager.render_edit_profile(conn, me)
 
 strava_an_pack.render_footer()
