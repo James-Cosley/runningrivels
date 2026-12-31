@@ -63,7 +63,7 @@ def match_local_db_rivals(cur, my_username: str, event_name: str, my_pr_str: str
         f"""
         SELECT username, display_name, team, city, gender, {col}
         FROM users
-        WHERE username != • AND {col} IS NOT NULL AND TRIM({col}) != ''
+        WHERE username != ? AND {col} IS NOT NULL AND TRIM({col}) != ''
         """,
         (my_username,),
     )

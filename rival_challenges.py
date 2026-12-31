@@ -139,7 +139,7 @@ def get_runner_stats(conn, username: str, event_col: str = "pr_1600"):
     try:
         cur.execute(
             "SELECT race_name, race_date, challenger_time_sec FROM challenge_results "
-            "WHERE challenger_username = • OR rival_username = • ORDER BY id DESC LIMIT 5",
+            "WHERE challenger_username = ? OR rival_username = ? ORDER BY id DESC LIMIT 5",
             (username, username),
         )
         recent = cur.fetchall() or []
@@ -164,7 +164,7 @@ def compute_handicap(challenger_user: str, challenger_avg: float, rival_user: st
 def render_signup_athletic_link(conn, username: str):
     """Optional Athletic.net link step shown right after sign-up or in account setup."""
     ensure_challenge_tables(conn)
-    with st.expander("?? Link Your Athlete Profile (Optional)", expanded=False):
+    with st.expander("🔗 Link Your Athlete Profile (Optional)", expanded=False):
         st.caption("Connect your official athlete page so Running Rivals can sync your baseline PRs automatically. Source links stay hidden on rival cards.")
         cur = conn.cursor()
         cur.execute("SELECT COALESCE(athletic_net_url, '') FROM users WHERE username = ?", (username,))
@@ -173,7 +173,7 @@ def render_signup_athletic_link(conn, username: str):
         with st.form("rr_link_anet_form"):
             url_in = st.text_input("Athlete Profile URL or ID", value=curr_url, placeholder="https://www.athletic.net/athlete/...")
             if st.form_submit_button("Save Profile Link"):
-                cur.execute("UPDATE users SET athletic_net_url = • WHERE username = ?", (url_in.strip(), username))
+                cur.execute("UPDATE users SET athletic_net_url = ? WHERE username = ?", (url_in.strip(), username))
                 conn.commit()
                 st.success("Profile linked! Your stats are ready for Rival Challenges.")
 
@@ -184,7 +184,7 @@ def render_notifications(conn, username: str):
     cur = conn.cursor()
     cur.execute(
         "SELECT id, sender_display_name, message, handicap_summary, created_at, is_read "
-        "FROM rival_notifications WHERE recipient_username = • ORDER BY id DESC LIMIT 10",
+        "FROM rival_notifications WHERE recipient_username = ? ORDER BY id DESC LIMIT 10",
         (username,),
     )
     notifs = cur.fetchall()
@@ -208,7 +208,7 @@ def render_rival_challenges(conn, me: dict):
     my_user = me.get("username", "")
     my_dn = me.get("display_name") or my_user
 
-    st.markdown("## ?? Rival Challenges & Handicap Leaderboard")
+    st.markdown("## ⚔️ Rival Challenges & Handicap Leaderboard")
     render_signup_athletic_link(conn, my_user)
     render_notifications(conn, my_user)
 
@@ -217,7 +217,7 @@ def render_rival_challenges(conn, me: dict):
     cur.execute(
         "SELECT id, rival_username, event_name, upcoming_race, upcoming_race_date, "
         "challenger_baseline_sec, rival_baseline_sec, handicap_sec, handicap_beneficiary "
-        "FROM rival_challenges WHERE challenger_username = • AND status = 'active' ORDER BY id DESC",
+        "FROM rival_challenges WHERE challenger_username = ? AND status = 'active' ORDER BY id DESC",
         (my_user,),
     )
     active_list = cur.fetchall()
@@ -227,7 +227,7 @@ def render_rival_challenges(conn, me: dict):
     # --- Add / Challenge New Rival ---
     if len(active_list) < 5:
         cur.execute(
-            "SELECT username, COALESCE(display_name, username) FROM users WHERE username != • ORDER BY display_name",
+            "SELECT username, COALESCE(display_name, username) FROM users WHERE username != ? ORDER BY display_name",
             (my_user,),
         )
         candidates = cur.fetchall()
@@ -383,7 +383,7 @@ def render_rival_challenges(conn, me: dict):
 
         cur.execute(
             "SELECT race_name, race_date, challenger_time_sec, rival_time_sec, winner_username, pct_margin, points_awarded "
-            "FROM challenge_results WHERE challenge_id = • ORDER BY id DESC",
+            "FROM challenge_results WHERE challenge_id = ? ORDER BY id DESC",
             (cid,),
         )
         past_results = cur.fetchall()
@@ -410,7 +410,7 @@ def render_rival_challenges(conn, me: dict):
             m3.metric(f"{r_dn} PR / Avg", f"{fmt_sec(r_pr)}", f"Avg {fmt_sec(r_avg)}")
 
             # Log completed race result -> award 1 point per 1% beat after handicap
-            with st.expander("?? Log Race Result & Award Points"):
+            with st.expander("🏁 Log Race Result & Award Points"):
                 rc1, rc2 = st.columns(2)
                 with rc1:
                     my_res = st.text_input(f"Your Time ({ev_name})", key=f"rr_myres_{cid}", placeholder="e.g. 4:30.50")
