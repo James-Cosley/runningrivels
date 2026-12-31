@@ -307,6 +307,23 @@ def auth_screen():
         if crew_prefill:
             st.success(f"You were invited to join **{crew_prefill}**! Create your account below.")
 
+        # Lightweight public overview before login
+        st.markdown("### How Running Rivals Works")
+        f1, f2, f3 = st.columns(3)
+        with f1:
+            st.markdown("**🎯 Fair PR Matchmaking**\nRace athletes matched to your actual baseline—from 100m up to 5K and distance.")
+        with f2:
+            st.markdown("**⚖️ Dynamic Handicaps**\nEvery matchup calculates a fair head start so consistency beats raw speed.")
+        with f3:
+            st.markdown("**📈 Smart Volume Battles**\nTrack weekly mileage and streaks with built-in pacing reminders to stay healthy.")
+
+        with st.expander("FAQ • Pricing • Getting Started"):
+            st.markdown(
+                "- **Is it free?** Yes—create an account and start up to 5 simultaneous rival challenges for free.\n"
+                "- **Do I need an app?** No. Running Rivals works right in your phone or desktop browser.\n"
+                "- **Stay healthy:** Weekly battles reward steady consistency—always listen to your body and avoid sudden mileage spikes."
+            )
+
         t_login, t_signup = st.tabs(["Sign In", "Create One"])
 
         with t_login:
