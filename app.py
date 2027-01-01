@@ -704,7 +704,13 @@ with tab_feed:
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("This Week", f"{my_wk:.1f} / {goal_mi:.0f} mi")
-    c2.metric("Daily Streak", f"{my_streak} days")
+    _freeze_limit = 2 if (_reward_user in _pro_set if "_pro_set" in dir() else False) else 1
+    try:
+        import pro_plan
+        _freeze_limit = 2 if pro_plan.is_user_pro(conn, _reward_user) else 1
+    except Exception:
+        pass
+    c2.metric("Daily Streak", f"{my_streak} days", f"{_freeze_limit} off-day/wk freeze")
     c3.metric("Active Rival", me["active_rival"] or "None")
     c4.metric("All-Time Miles", f"{float(tot_mi or 0):.1f} mi")
     st.progress(min(1.0, my_wk / goal_mi) if goal_mi > 0 else 0.0)
@@ -773,11 +779,17 @@ with tab_feed:
             if len(_cmts_map[_crid]) < 5:
                 _cmts_map[_crid].append((_cu, _cb))
 
+    _pro_set = set()
+    try:
+        cur.execute("SELECT username FROM users WHERE COALESCE(is_pro, 0) = 1")
+        _pro_set = {str(r[0]) for r in (cur.fetchall() or [])}
+    except Exception:
+        pass
     for rid, uname, title, dist, dur, rtype, shoe, notes, rdate, uteam, photo_b64 in runs:
         pace_sec = (dur * 60.0) / dist if dist > 0 else 0
         pace_str = f"{int(pace_sec // 60)}:{int(pace_sec % 60):02d}/mi"
         st.markdown(
-            f"<div class='rr-card'><b>{uname}</b> <span class='rr-muted'>• {uteam or 'Independent'} • {rdate} • {rtype}</span>"
+            f"<div class='rr-card'><b>{uname}{' ⚡ PRO' if uname in _pro_set else ''}</b> <span class='rr-muted'>• {uteam or 'Independent'} • {rdate} • {rtype}</span>"
             f"<br><span style='font-size:1.1rem;font-weight:700;'>{title}</span>"
             f"<br><b>{dist:.2f} mi</b> &nbsp;|&nbsp; <b>{dur:.1f} min</b> &nbsp;|&nbsp; <b>{pace_str}</b>"
             f"{f' &nbsp;|&nbsp; 👟 {shoe}' if shoe else ''}"

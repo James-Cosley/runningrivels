@@ -49,6 +49,19 @@ def ensure_pro_schema(conn):
 
     try:
         cur.execute("""
+            CREATE TABLE IF NOT EXISTS completed_plan_days (
+                username TEXT,
+                plan_date TEXT,
+                completed_at TEXT,
+                PRIMARY KEY (username, plan_date)
+            )
+        """)
+        conn.commit()
+    except Exception:
+        pass
+
+    try:
+        cur.execute("""
             CREATE TABLE IF NOT EXISTS team_rewards (
                 reward_key TEXT PRIMARY KEY,
                 team_name TEXT,
@@ -292,6 +305,89 @@ def claim_team_500_mile_reward(conn, team_name: str, team_miles: float, target: 
     return (True, team_name)
 
 
+def get_completed_dates(conn, username: str) -> set:
+    ensure_pro_schema(conn)
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT plan_date FROM completed_plan_days WHERE username = ?", (username,))
+        return {str(r[0]) for r in (cur.fetchall() or [])}
+    except Exception:
+        return set()
+
+
+def toggle_plan_day(conn, username: str, plan_date: str, done: bool):
+    ensure_pro_schema(conn)
+    cur = conn.cursor()
+    if done:
+        cur.execute(
+            "INSERT OR IGNORE INTO completed_plan_days (username, plan_date, completed_at) VALUES (?, ?, ?)",
+            (username, plan_date, dt.datetime.utcnow().isoformat()),
+        )
+    else:
+        cur.execute(
+            "DELETE FROM completed_plan_days WHERE username = ? AND plan_date = ?",
+            (username, plan_date),
+        )
+    conn.commit()
+
+
+def _parse_time_to_seconds(t_str: str):
+    parts = [p.strip() for p in t_str.strip().split(":")]
+    try:
+        if len(parts) == 2:
+            return int(parts[0]) * 60 + float(parts[1])
+        if len(parts) == 3:
+            return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    except Exception:
+        return None
+    return None
+
+
+def _fmt_sec(sec: float) -> str:
+    sec = max(0, int(round(sec)))
+    m, s = divmod(sec, 60)
+    return f"{m}:{s:02d}"
+
+
+def render_pacing_card():
+    with st.expander("⏱️ Race-Day Pacing Card", expanded=False):
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            p_event = st.selectbox("Race Distance", ["1600m", "3200m", "800m", "5K (3.1 mi)", "3 Mile XC"], key="pace_ev")
+        with c2:
+            p_goal = st.text_input("Goal Time (MM:SS)", value="5:00", key="pace_goal")
+        with c3:
+            p_temp = st.number_input("Race Temp (°F)", min_value=35, max_value=110, value=68, key="pace_temp")
+
+        total_sec = _parse_time_to_seconds(p_goal)
+        if not total_sec:
+            st.caption("Enter a valid time like `5:00` or `16:45`.")
+            return
+
+        dist_m = {
+            "800m": 800,
+            "1600m": 1600,
+            "3200m": 3200,
+            "5K (3.1 mi)": 5000,
+            "3 Mile XC": 4828,
+        }[p_event]
+
+        per_400 = total_sec / (dist_m / 400.0)
+        per_800 = per_400 * 2
+        per_mile = total_sec / (dist_m / 1609.34)
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric("400m Split", _fmt_sec(per_400))
+        m2.metric("800m Split", _fmt_sec(per_800))
+        m3.metric("Mile Pace", _fmt_sec(per_mile))
+
+        # Simple heat adjustment above 65F (~0.5% per 5F)
+        if p_temp > 65:
+            adj_factor = 1.0 + ((p_temp - 65) / 5.0) * 0.005
+            adj_sec = total_sec * adj_factor
+            st.caption(f"🌡️ Heat-adjusted target at **{p_temp}°F**: ~**{_fmt_sec(adj_sec)}** ({_fmt_sec(adj_sec / (dist_m / 1609.34))}/mi)")
+
+
 def render_pro_tab(conn, username: str):
     """Render the Running Rivals Pro dashboard & AI Training Plan builder."""
     ensure_pro_schema(conn)
@@ -408,8 +504,18 @@ def render_pro_tab(conn, username: str):
                     for d in wk_days:
                         is_today = d.get("date") == today_str
                         badge = "👉 **TODAY** · " if is_today else ""
+                        d_date = str(d.get("date", ""))
+                        done_set = get_completed_dates(conn, username)
+                        is_done = d_date in done_set
+                        chk = st.checkbox(
+                            f"{badge}{d.get('day_of_week', '')} ({d_date}) — {d.get('title', d.get('workout_type', ''))}",
+                            value=is_done,
+                            key=f"plan_chk_{username}_{d_date}_{d.get('day_num', '')}",
+                        )
+                        if chk != is_done and d_date:
+                            toggle_plan_day(conn, username, d_date, chk)
+                            st.rerun()
                         st.markdown(
-                            f"{badge}**{d.get('day_of_week', '')} ({d.get('date', '')}) — {d.get('title', d.get('workout_type', ''))}**  \n"
                             f"`{d.get('workout_type', '')}` • `{d.get('miles', 0)} mi` • Target Pace: `{d.get('target_pace', 'Easy')}`  \n"
                             f"{d.get('details', '')}"
                         )
