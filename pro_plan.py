@@ -16,6 +16,15 @@ def ensure_pro_schema(conn):
         conn.commit()
     except Exception:
         pass  # Column already exists
+    for col_sql in (
+        "ALTER TABLE users ADD COLUMN pro_expires_at TEXT",
+        "ALTER TABLE users ADD COLUMN streak_reward_claimed INTEGER DEFAULT 0",
+    ):
+        try:
+            cur.execute(col_sql)
+            conn.commit()
+        except Exception:
+            pass
 
     try:
         cur.execute("""
@@ -38,14 +47,71 @@ def ensure_pro_schema(conn):
 
 
 def is_user_pro(conn, username: str) -> bool:
-    """Return True if user has Pro access."""
+    """Return True if user has active Pro access (respecting pro_expires_at if set)."""
     try:
         cur = conn.cursor()
-        cur.execute("SELECT COALESCE(is_pro, 0) FROM users WHERE username = ?", (username,))
+        cur.execute(
+            "SELECT COALESCE(is_pro, 0), pro_expires_at FROM users WHERE username = ?",
+            (username,),
+        )
         row = cur.fetchone()
-        return bool(row and int(row[0]) == 1)
+        if not row or int(row[0]) != 1:
+            return False
+        exp = row[1]
+        if exp:
+            try:
+                exp_date = dt.date.fromisoformat(str(exp)[:10])
+                if dt.date.today() > exp_date:
+                    return False
+            except Exception:
+                pass
+        return True
     except Exception:
         return False
+
+
+def get_streak_reward_spots_left(conn, limit: int = 5) -> int:
+    """Return how many of the first-N 14-day streak reward spots remain."""
+    ensure_pro_schema(conn)
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) FROM users WHERE COALESCE(streak_reward_claimed, 0) = 1")
+        claimed = int(cur.fetchone()[0] or 0)
+        return max(0, limit - claimed)
+    except Exception:
+        return 0
+
+
+def claim_14_day_streak_reward(conn, username: str, current_streak: int, limit: int = 5) -> tuple:
+    """
+    Grant 1 year of Pro to the first `limit` users who reach a 14-day streak.
+    Returns (awarded_bool, spots_left_after).
+    """
+    ensure_pro_schema(conn)
+    if current_streak < 14 or not username:
+        return (False, get_streak_reward_spots_left(conn, limit))
+
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT COALESCE(streak_reward_claimed, 0) FROM users WHERE username = ?",
+        (username,),
+    )
+    row = cur.fetchone()
+    if row and int(row[0]) == 1:
+        return (False, get_streak_reward_spots_left(conn, limit))
+
+    cur.execute("SELECT COUNT(*) FROM users WHERE COALESCE(streak_reward_claimed, 0) = 1")
+    claimed = int(cur.fetchone()[0] or 0)
+    if claimed >= limit:
+        return (False, 0)
+
+    exp_date = (dt.date.today() + dt.timedelta(days=365)).isoformat()
+    cur.execute(
+        "UPDATE users SET is_pro = 1, streak_reward_claimed = 1, pro_expires_at = ? WHERE username = ?",
+        (exp_date, username),
+    )
+    conn.commit()
+    return (True, max(0, limit - (claimed + 1)))
 
 
 def get_max_rivals(conn, username: str) -> int:
