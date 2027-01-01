@@ -41,6 +41,10 @@ def ensure_rival_schema(conn):
             UNIQUE(challenger, opponent)
         )
         """,
+        "CREATE INDEX IF NOT EXISTS idx_runs_user_date ON runs(username, run_date)",
+        "CREATE INDEX IF NOT EXISTS idx_runs_date ON runs(run_date)",
+        "CREATE INDEX IF NOT EXISTS idx_rival_challenger ON rival_challenges(challenger, status)",
+        "CREATE INDEX IF NOT EXISTS idx_nudges_receiver ON rival_nudges(receiver)",
         """
         CREATE TABLE IF NOT EXISTS rival_nudges (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -332,6 +336,7 @@ def _add_rival(conn, my_user: str, opponent: str):
             (my_user, opponent, dt.datetime.utcnow().isoformat()),
         )
         conn.commit()
+        _load_all_runner_profiles_cached.clear()
     except Exception:
         pass
 
@@ -344,6 +349,7 @@ def _remove_rival(conn, my_user: str, opponent: str):
             (my_user, opponent),
         )
         conn.commit()
+        _load_all_runner_profiles_cached.clear()
     except Exception:
         pass
 
@@ -376,6 +382,11 @@ def _get_recent_nudges(conn, my_user: str, limit: int = 5):
 # 5. MAIN UI RENDERER
 # =====================================================================
 
+@st.cache_data(ttl=60, show_spinner=False)
+def _load_all_runner_profiles_cached(_conn):
+    return _load_all_runner_profiles(_conn)
+
+
 def render_rivals_tab(conn, my_user: str):
     """Render the upgraded Smart Matchmaking & Head-to-Head Rivals tab."""
     ensure_rival_schema(conn)
@@ -383,7 +394,7 @@ def render_rivals_tab(conn, my_user: str):
         st.info("Sign in to find closely matched rivals.")
         return
 
-    profiles = _load_all_runner_profiles(conn)
+    profiles = _load_all_runner_profiles_cached(conn)
     if my_user not in profiles:
         st.warning("Runner profile not found yet. Log a run or update your profile!")
         return
