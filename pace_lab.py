@@ -291,7 +291,8 @@ def render_pace_lab():
             if cs > 0 and gs > 0 and len(off_days) < 6:
                 grid, daily = generate_day_by_day_training_plan(cs / opts[cur_c]["factor"], gs / opts[goal_c]["factor"], wks, off_days, int(mpw), goal_c, seconds_to_time(gs))
                 st.dataframe(pd.DataFrame(grid), use_container_width=True, hide_index=True, height=300)
-                st.download_button("Download Daily Plan (CSV)", pd.DataFrame(daily).to_csv(index=False).encode("utf-8"), "training_plan.csv", "text/csv", key="pl_gp_dl")
+                _csv_bytes = pd.DataFrame(daily).to_csv(index=False).encode("utf-8")
+                st.download_button("Download Daily Plan (CSV)", data=_csv_bytes, file_name="training_plan.csv", mime="text/csv", key="pl_gp_dl", on_click="ignore")
 
         with t_team:
             tc1, tc2 = st.columns([2, 1])
