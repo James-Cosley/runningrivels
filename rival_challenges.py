@@ -273,20 +273,41 @@ def render_rival_challenges(conn, me: dict):
                         key="rr_in_my_url",
                     ).strip()
                     rival_anet_url = st.text_input(
-                        "Rival's Athletic.net URL",
+                        "Rival's Athletic.net URL (optional — leave blank for AI pick)",
                         placeholder="https://www.athletic.net/athlete/87654321/",
                         key="rr_in_rival_url",
                     ).strip()
-                    if my_anet_url and rival_anet_url:
-                        my_id, my_fetched_name = extract_athletic_net_athlete(my_anet_url)
-                        fetched_id, fetched_name = extract_athletic_net_athlete(rival_anet_url)
-                        if not my_id or not fetched_id:
-                            st.warning("Paste valid Athletic.net profile URLs containing `/athlete/<id>`.")
+                    if my_anet_url:
+                        my_id, _ = extract_athletic_net_athlete(my_anet_url)
+                        if not my_id:
+                            st.warning("Paste a valid Athletic.net profile URL containing `/athlete/<id>`.")
+                        elif rival_anet_url:
+                            fetched_id, fetched_name = extract_athletic_net_athlete(rival_anet_url)
+                            if not fetched_id:
+                                st.warning("Paste a valid Athletic.net URL for your rival, or leave it blank for an AI match.")
+                            else:
+                                r_dn = fetched_name or f"Athlete {fetched_id}"
+                                rival_un = f"anet_{fetched_id}"
+                                r_pr = 0.0
+                                r_avg = 0.0
                         else:
-                            r_dn = fetched_name or f"Athlete {fetched_id}"
-                            rival_un = f"anet_{fetched_id}"
-                            r_pr = 0.0
-                            r_avg = 0.0
+                            import matcher
+                            _ev = event_label if "event_label" in locals() else "1600m"
+                            _pr = me.get(event_col, "") if "event_col" in locals() else "5:00.00"
+                            with st.spinner("Finding a rival with AI..."):
+                                found = matcher.search_athletic_net_one_call(
+                                    me.get("city", ""), _ev, _pr or "5:00.00", me.get("gender", "M"), limit=1
+                                )
+                            if found:
+                                pick = found[0]
+                                r_dn = pick.get("display_name") or "AI Matched Rival"
+                                rival_un = pick.get("username") or f"ai_rival_{my_id}"
+                                r_pr = parse_time_to_sec(pick.get("pr_display", ""))
+                                r_avg = r_pr
+                                st.info(f"AI picked: **{r_dn}** ({pick.get('event', _ev)}: {pick.get('pr_display', 'N/A')})")
+                            else:
+                                err = getattr(matcher, "LAST_ERROR", "") or "No rival found — paste a rival URL instead."
+                                st.error(f"AI match failed: {err}")
                 else:
                     if mode == "Existing Athlete" and not cand_map:
                         st.caption("No other accounts yet?type anyone's name below.")
