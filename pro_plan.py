@@ -560,6 +560,33 @@ def render_payment_section(conn, username: str):
                 st.warning(f"Rejected request #{req_id}.")
                 st.rerun()
 
+        with st.expander("Payment History (Approved & Rejected)"):
+            cur.execute(
+                "SELECT id, username, method, plan, reference_note, status, created_at "
+                "FROM payment_requests WHERE status IN ('approved', 'rejected') "
+                "ORDER BY id DESC LIMIT 50"
+            )
+            hist_rows = cur.fetchall() or []
+            if not hist_rows:
+                st.caption("No past approved or rejected requests yet.")
+            else:
+                st.dataframe(
+                    [
+                        {
+                            "ID": r[0],
+                            "Runner": r[1],
+                            "Method": r[2],
+                            "Plan": r[3],
+                            "Note": r[4],
+                            "Status": r[5],
+                            "Date (UTC)": r[6],
+                        }
+                        for r in hist_rows
+                    ],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
 
 
 def render_admin_payment_banner(conn, username: str):
