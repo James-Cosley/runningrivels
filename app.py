@@ -666,13 +666,21 @@ with tab_rivals:
 
         mon = datetime.fromisoformat(mon_str).date()
         days = [(mon + timedelta(days=i)).isoformat() for i in range(7)]
-        chart_rows = []
-        for d in days:
-            cur.execute("SELECT COALESCE(SUM(distance_mi),0) FROM runs WHERE username=? AND run_date=?", (me["username"], d))
-            m_d = float(cur.fetchone()[0] or 0)
-            cur.execute("SELECT COALESCE(SUM(distance_mi),0) FROM runs WHERE username=? AND run_date=?", (rival_name, d))
-            r_d = float(cur.fetchone()[0] or 0)
-            chart_rows.append({"Day": d[-5:], me["username"]: m_d, rival_name: r_d})
+        _ph = ",".join("?" for _ in days)
+        _daily_map = {}
+        for _u, _rd, _dm in cur.execute(
+            f"SELECT username, run_date, COALESCE(SUM(distance_mi),0) FROM runs WHERE username IN (?,?) AND run_date IN ({_ph}) GROUP BY username, run_date",
+            (me["username"], rival_name, *days),
+        ).fetchall():
+            _daily_map[(_u, _rd)] = float(_dm or 0.0)
+        chart_rows = [
+            {
+                "Day": d[-5:],
+                me["username"]: _daily_map.get((me["username"], d), 0.0),
+                rival_name: _daily_map.get((rival_name, d), 0.0),
+            }
+            for d in days
+        ]
         st.bar_chart(pd.DataFrame(chart_rows).set_index("Day"))
 
         with st.expander("🏟️ Virtual Track Race Simulator"):
