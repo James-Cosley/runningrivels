@@ -1,3 +1,8 @@
+try:
+    from pro_plan import get_max_rivals
+except Exception:
+    get_max_rivals = lambda conn, u: 5
+
 """Rival Challenge, Handicap & Notification System for Running Rivals."""
 import streamlit as st
 from datetime import datetime
@@ -222,10 +227,11 @@ def render_rival_challenges(conn, me: dict):
     )
     active_list = cur.fetchall()
 
-    st.markdown(f"### Active Rivals ({len(active_list)}/5)")
+    _max_rivals = get_max_rivals(conn, my_user)
+    st.markdown(f"### Active Rivals ({len(active_list)}/{_max_rivals})")
 
     # --- Add / Challenge New Rival ---
-    if len(active_list) < 5:
+    if len(active_list) < _max_rivals:
         cur.execute(
             "SELECT username, COALESCE(display_name, username) FROM users WHERE username != ? ORDER BY display_name",
             (my_user,),
@@ -386,7 +392,7 @@ def render_rival_challenges(conn, me: dict):
                     st.rerun()
 
     else:
-        st.warning("You have reached the maximum of **5 active challenges**. Remove a rival below to add a new one.")
+        st.warning(f"You have reached the maximum of **{_max_rivals} active challenges**. Remove a rival below (or upgrade to Pro for 10) to add a new one.")
 
 # --- Active Rivals, Season Status, Leaderboard & Remove Button ---
     for cid, r_un, ev_name, up_race, up_date, my_base, r_base, h_sec, h_who in active_list:

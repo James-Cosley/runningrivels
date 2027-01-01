@@ -1,0 +1,220 @@
+import os
+import json
+import datetime as dt
+import urllib.request
+import urllib.error
+import streamlit as st
+
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+
+def ensure_pro_schema(conn):
+    """Ensure is_pro column and ai_training_plans table exist in Turso/SQLite."""
+    cur = conn.cursor()
+    try:
+        cur.execute("ALTER TABLE users ADD COLUMN is_pro INTEGER DEFAULT 0")
+        conn.commit()
+    except Exception:
+        pass  # Column already exists
+
+    try:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS ai_training_plans (
+                username TEXT PRIMARY KEY,
+                event_name TEXT,
+                current_time TEXT,
+                goal_time TEXT,
+                weeks_out INTEGER,
+                last_week_miles REAL,
+                off_days TEXT,
+                start_date TEXT,
+                plan_json TEXT,
+                created_at TEXT
+            )
+        """)
+        conn.commit()
+    except Exception:
+        pass
+
+
+def is_user_pro(conn, username: str) -> bool:
+    """Return True if user has Pro access."""
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT COALESCE(is_pro, 0) FROM users WHERE username = ?", (username,))
+        row = cur.fetchone()
+        return bool(row and int(row[0]) == 1)
+    except Exception:
+        return False
+
+
+def get_max_rivals(conn, username: str) -> int:
+    return 10 if is_user_pro(conn, username) else 5
+
+
+def _call_gemini_plan(payload: dict, api_key: str) -> list:
+    """Call Gemini API with structured JSON output for a day-by-day plan."""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
+
+    prompt = (
+        f"You are an experienced California high school XC & track coach. "
+        f"Create a safe, progressive {payload['weeks_out']}-week day-by-day training plan "
+        f"for the {payload['event_name']}.\n"
+        f"- Current PR / time: {payload['current_time']}\n"
+        f"- Goal time: {payload['goal_time']}\n"
+        f"- Last week's mileage: {payload['last_week_miles']} miles\n"
+        f"- Off / Rest days every week: {', '.join(payload['off_days']) or 'None specified'}\n"
+        f"- Start date: {payload['start_date']}\n\n"
+        f"Rules:\n"
+        f"- Never increase weekly mileage by more than ~10% per week.\n"
+        f"- Put 'Rest' on the user's chosen off days.\n"
+        f"- Include a taper during the final 7-10 days before race day.\n"
+        f"- Keep workouts realistic for a student-athlete.\n"
+        f"- Return ONLY a JSON array where each object has: "
+        f"day_num (int), date (YYYY-MM-DD), day_of_week (str), workout_type (str: Easy/Workout/Long Run/Rest/Race/Shakeout), "
+        f"miles (number), title (str), details (str), target_pace (str)."
+    )
+
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.4,
+            "responseMimeType": "application/json",
+        },
+    }
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+
+    text = raw["candidates"][0]["content"]["parts"][0]["text"]
+    return json.loads(text)
+
+
+def render_pro_tab(conn, username: str):
+    """Render the Running Rivals Pro dashboard & AI Training Plan builder."""
+    ensure_pro_schema(conn)
+    pro = is_user_pro(conn, username)
+
+    st.markdown("## ⚡ Running Rivals Pro")
+
+    if not pro:
+        st.info(
+            "**Unlock the full edge for your season:**\n"
+            "- **10 Active Rivals** (double the free limit)\n"
+            "- **No Ads** across the entire site\n"
+            "- **AI Custom Training Plan** — day-by-day workouts built around your PR, goal time, weeks left, off days & last week's mileage\n"
+            "- **2 Streak Freeze Off-Days/Week** (instead of 1)\n"
+            "- **⚡ PRO Badge** on the Feed & Leaderboard"
+        )
+        stripe_url = os.environ.get("STRIPE_PRO_PAYMENT_LINK", "")
+        if stripe_url:
+            st.link_button("Upgrade to Running Rivals Pro", stripe_url, type="primary")
+        else:
+            st.caption("Pro checkout link coming soon! (Set `STRIPE_PRO_PAYMENT_LINK` in Render env vars to activate.)")
+        st.divider()
+        st.caption("Preview of what Pro unlocks:")
+        with st.container(border=True):
+            st.markdown("#### Sample AI Plan Builder (Pro Only)")
+            st.write("Input your **Event**, **Current Time**, **Goal Time**, **Weeks Until Race**, **Last Week's Miles**, and **Off Days** → get a complete day-by-day plan saved to your profile.")
+        return
+
+    st.success("⚡ **Running Rivals Pro Active** — 10 Rival Slots • Ad-Free • AI Plan Builder Unlocked")
+
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT event_name, current_time, goal_time, weeks_out, last_week_miles, off_days, start_date, plan_json "
+        "FROM ai_training_plans WHERE username = ?",
+        (username,),
+    )
+    saved = cur.fetchone()
+
+    with st.expander("🤖 Generate / Rebuild My AI Training Plan", expanded=(saved is None)):
+        with st.form("pro_ai_plan_form"):
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                ev = st.selectbox("Target Event", ["1600m", "3200m", "800m", "5K XC", "3 Mile XC"])
+            with c2:
+                curr_t = st.text_input("Current Time (e.g. 5:15)", value=(saved[1] if saved else ""))
+            with c3:
+                goal_t = st.text_input("Goal Time (e.g. 4:58)", value=(saved[2] if saved else ""))
+
+            c4, c5 = st.columns(2)
+            with c4:
+                weeks_out = st.slider("Weeks Until Goal Race", min_value=1, max_value=16, value=int(saved[3]) if saved else 6)
+            with c5:
+                last_mi = st.number_input("Miles Logged Last Week", min_value=0.0, max_value=120.0, value=float(saved[4]) if saved else 20.0, step=1.0)
+
+            off_days = st.multiselect(
+                "Weekly Off / Rest Days",
+                ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+                default=(saved[5].split(",") if saved and saved[5] else ["Sunday"]),
+            )
+            start_d = st.date_input("Plan Start Date", value=dt.date.today())
+            submit = st.form_submit_button("Generate My Day-by-Day Plan", type="primary")
+
+        if submit:
+            api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+            if not api_key:
+                st.error("Missing `GEMINI_API_KEY` in environment variables.")
+            elif not curr_t.strip() or not goal_t.strip():
+                st.warning("Enter both your current time and goal time.")
+            else:
+                with st.spinner("Building your custom training plan with Gemini..."):
+                    try:
+                        payload = {
+                            "event_name": ev,
+                            "current_time": curr_t.strip(),
+                            "goal_time": goal_t.strip(),
+                            "weeks_out": int(weeks_out),
+                            "last_week_miles": float(last_mi),
+                            "off_days": off_days,
+                            "start_date": start_d.isoformat(),
+                        }
+                        days = _call_gemini_plan(payload, api_key)
+                        cur.execute(
+                            """
+                            INSERT OR REPLACE INTO ai_training_plans
+                            (username, event_name, current_time, goal_time, weeks_out, last_week_miles, off_days, start_date, plan_json, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                username, ev, curr_t.strip(), goal_t.strip(), int(weeks_out),
+                                float(last_mi), ",".join(off_days), start_d.isoformat(),
+                                json.dumps(days), dt.datetime.utcnow().isoformat(),
+                            ),
+                        )
+                        conn.commit()
+                        st.success("Your AI training plan is saved!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Could not generate plan: {e}")
+
+    # Display saved plan grouped by week
+    if saved and saved[7]:
+        try:
+            plan = json.loads(saved[7])
+        except Exception:
+            plan = []
+        if plan:
+            st.markdown(f"### 📅 Your Plan: **{saved[0]}** ({saved[1]} → **{saved[2]}**)")
+            today_str = dt.date.today().isoformat()
+            total_weeks = max(1, (len(plan) + 6) // 7)
+            for w in range(total_weeks):
+                wk_days = plan[w * 7 : (w + 1) * 7]
+                wk_miles = sum(float(d.get("miles") or 0) for d in wk_days)
+                with st.expander(f"Week {w + 1} — ~{wk_miles:.1f} mi total", expanded=(w == 0)):
+                    for d in wk_days:
+                        is_today = d.get("date") == today_str
+                        badge = "👉 **TODAY** · " if is_today else ""
+                        st.markdown(
+                            f"{badge}**{d.get('day_of_week', '')} ({d.get('date', '')}) — {d.get('title', d.get('workout_type', ''))}**  \n"
+                            f"`{d.get('workout_type', '')}` • `{d.get('miles', 0)} mi` • Target Pace: `{d.get('target_pace', 'Easy')}`  \n"
+                            f"{d.get('details', '')}"
+                        )
+                        st.divider()

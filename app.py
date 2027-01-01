@@ -447,8 +447,8 @@ cur.execute(
 for n_from, n_msg, n_dt in cur.fetchall():
     st.info(f"📣 **{n_from}** nudged you ({n_dt}): {n_msg}")
 
-tab_feed, tab_rivals, tab_rank, tab_team, tab_profile = st.tabs([
-    "📰 Feed", "⚔️ Rivals", "🏆 Rankings & Meets", "👥 Team Hub", "👤 Profile"
+tab_feed, tab_rivals, tab_rank, tab_team, tab_pro, tab_profile = st.tabs([
+    "📰 Feed", "⚔️ Rivals", "🏆 Rankings & Meets", "👥 Team Hub", "⚡ Pro", "👤 Profile"
 ])
 
 # ==================== TAB 1: FEED ====================
@@ -1490,3 +1490,15 @@ st.markdown("""
   }
 </style>
 """, unsafe_allow_html=True)
+
+
+# ==================== TAB: PRO ====================
+with tab_pro:
+    try:
+        import pro_plan
+        _pro_user = st.session_state.get("user") or st.session_state.get("username") or ""
+        if isinstance(_pro_user, dict):
+            _pro_user = _pro_user.get("username", "")
+        pro_plan.render_pro_tab(conn, _pro_user)
+    except Exception as _pe:
+        st.error(f"Could not load Running Rivals Pro: {_pe}")
