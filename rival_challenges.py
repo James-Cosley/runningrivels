@@ -473,60 +473,37 @@ def render_prelogin_rival_picker():
         return
 
     with st.container(border=True):
-        mode = st.radio(
-            "How do you want to add your rival?",
-            ["Paste Profile URL", "Type Name & PR"],
-            horizontal=True,
-            key="rr_prelogin_mode",
-        )
         c1, c2 = st.columns(2)
-        anet_url = ""
-        fetched_id, fetched_name = None, None
         with c1:
-            event_label = st.selectbox(
-                "Event",
-                ["1600m", "800m", "400m", "200m", "100m", "3200m", "5K XC"],
-                key="rr_pre_ev",
-            )
-            if mode == "Paste Profile URL":
-                anet_url = st.text_input(
-                    "Official Athlete Profile URL",
-                    placeholder="https://example.com/athlete/12345678/",
-                    key="rr_pre_url",
-                ).strip()
-                if anet_url:
-                    fetched_id, fetched_name = extract_athletic_net_athlete(anet_url)
-            r_name = st.text_input(
-                "Rival's Name",
-                value=fetched_name or "",
-                placeholder="e.g., Jordan Smith",
-                key="rr_pre_name",
+            my_anet_url = st.text_input(
+                "Your Athletic.net URL",
+                placeholder="https://www.athletic.net/athlete/12345678/",
+                key="rr_pre_my_url",
             ).strip()
         with c2:
-            r_pr = st.text_input(
-                f"Rival's {event_label} PR / Avg Time",
-                placeholder="e.g., 4:38.00",
-                key="rr_pre_pr",
-            ).strip()
-            r_race = st.text_input(
-                "Upcoming Race (Optional)",
-                placeholder="e.g., League Meet #2",
-                key="rr_pre_race",
+            anet_url = st.text_input(
+                "Rival's Athletic.net URL",
+                placeholder="https://www.athletic.net/athlete/87654321/",
+                key="rr_pre_url",
             ).strip()
 
         if st.button("Log In / Sign Up to Save This Rival", type="primary", key="rr_pre_save"):
-            if not r_name or not parse_time_to_sec(r_pr):
-                st.error("Enter your rival's name and a valid PR/avg time (like 4:38.00).")
+            my_id, my_name = extract_athletic_net_athlete(my_anet_url) if my_anet_url else (None, None)
+            fetched_id, fetched_name = extract_athletic_net_athlete(anet_url) if anet_url else (None, None)
+            if not my_id or not fetched_id:
+                st.error("Paste valid Athletic.net profile URLs for both you and your rival.")
             else:
-                slug = "".join(ch.lower() for ch in r_name if ch.isalnum() or ch == "_").strip("_") or "rival"
-                rival_un = f"anet_{fetched_id}" if fetched_id else f"rival_{slug}"
+                r_name = fetched_name or f"Athlete {fetched_id}"
                 st.session_state["pending_rival"] = {
-                    "username": rival_un,
+                    "username": f"anet_{fetched_id}",
                     "name": r_name,
-                    "event": event_label,
-                    "pr": r_pr,
-                    "race": r_race or "Next Race",
+                    "event": "1600m",
+                    "pr": "",
+                    "race": "Next Race",
                     "anet_url": anet_url,
+                    "my_anet_url": my_anet_url,
+                    "my_anet_id": my_id,
+                    "my_name": my_name or f"Athlete {my_id}",
                 }
                 st.session_state["show_auth"] = True
                 st.rerun()
