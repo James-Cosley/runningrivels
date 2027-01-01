@@ -485,18 +485,28 @@ def render_payment_section(conn, username: str):
 
     st.markdown("#### Upgrade with Zelle or PayPal")
     st.markdown("**Pricing:** `$5 / month` or `$50 / year` *(save $10 — 2 months free!)*")
+    p_plan = st.radio(
+        "Choose your plan",
+        ["Monthly — $5 (30 days)", "Annual — $50 (365 days)"],
+        horizontal=True,
+        key="pro_plan_choice",
+    )
+    is_annual = "Annual" in p_plan
+    amount = 50 if is_annual else 5
+    paypal_link = f"{paypal_url.rstrip('/')}/{amount}" if paypal_url else ""
+
     if zelle_info or paypal_url:
         c1, c2 = st.columns(2)
         with c1:
             st.markdown("**Zelle**")
             if zelle_info:
-                st.info(f"Send to: **{zelle_info}**\n\nPut your username **`{username}`** in the memo.")
+                st.info(f"Send **${amount}** to: **{zelle_info}**\n\nPut your username **`{username}`** in the memo.")
             else:
                 st.caption("Set `ZELLE_INFO` in Render env vars.")
         with c2:
             st.markdown("**PayPal**")
-            if paypal_url:
-                st.link_button("Pay with PayPal", paypal_url, type="primary")
+            if paypal_link:
+                st.link_button(f"Pay ${amount} with PayPal", paypal_link, type="primary")
                 st.caption(f"Include **`{username}`** in the PayPal note.")
             else:
                 st.caption("Set `PAYPAL_ME_URL` in Render env vars.")
@@ -506,7 +516,6 @@ def render_payment_section(conn, username: str):
     with st.form("manual_payment_form", clear_on_submit=True):
         st.markdown("**Already sent payment?** Submit it below for quick activation:")
         p_method = st.selectbox("Payment Method", ["Zelle", "PayPal"])
-        p_plan = st.selectbox("Plan", ["Monthly — $5 (30 days)", "Annual — $50 (365 days)"])
         p_note = st.text_input("Sender Name / Confirmation Note")
         submitted = st.form_submit_button("I Sent Payment")
         if submitted:
