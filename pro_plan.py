@@ -47,6 +47,20 @@ def ensure_pro_schema(conn):
         pass
 
 
+    try:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS team_rewards (
+                reward_key TEXT PRIMARY KEY,
+                team_name TEXT,
+                total_miles REAL,
+                awarded_at TEXT
+            )
+        """)
+        conn.commit()
+    except Exception:
+        pass
+
+
 def is_user_pro(conn, username: str) -> bool:
     """Return True if user has active Pro access (respecting pro_expires_at if set)."""
     try:
@@ -215,6 +229,67 @@ def claim_50_day_streak_reward(conn, username: str, current_streak: int, limit: 
     )
     conn.commit()
     return (True, max(0, limit - (claimed + 1)))
+
+
+def get_team_500_winner(conn) -> tuple:
+    """Return (team_name, total_miles, awarded_at) if a team already claimed the 500-mile reward, else None."""
+    ensure_pro_schema(conn)
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT team_name, total_miles, awarded_at FROM team_rewards WHERE reward_key = 'first_500_miles'"
+        )
+        return cur.fetchone()
+    except Exception:
+        return None
+
+
+def claim_team_500_mile_reward(conn, team_name: str, team_miles: float, target: float = 500.0) -> tuple:
+    """
+    Grant 1 year of Pro to every member of the FIRST team to reach `target` total miles.
+    Returns (awarded_bool, winner_team_name_or_none).
+    """
+    ensure_pro_schema(conn)
+    if not team_name or str(team_name).strip() == "":
+        return (False, None)
+
+    winner = get_team_500_winner(conn)
+    if winner:
+        return (False, winner[0])
+
+    if float(team_miles or 0) < float(target):
+        return (False, None)
+
+    cur = conn.cursor()
+    # Record winning team
+    cur.execute(
+        "INSERT OR IGNORE INTO team_rewards (reward_key, team_name, total_miles, awarded_at) VALUES (?, ?, ?, ?)",
+        ("first_500_miles", team_name, float(team_miles), dt.date.today().isoformat()),
+    )
+    conn.commit()
+
+    # Check every member on the winning team and grant/extend Pro by 365 days
+    cur.execute(
+        "SELECT username, pro_expires_at FROM users WHERE school = ? OR team = ?",
+        (team_name, team_name),
+    )
+    members = cur.fetchall() or []
+    for u_name, existing_exp in members:
+        base_date = dt.date.today()
+        if existing_exp:
+            try:
+                exp_d = dt.date.fromisoformat(str(existing_exp)[:10])
+                if exp_d > base_date:
+                    base_date = exp_d
+            except Exception:
+                pass
+        new_exp = (base_date + dt.timedelta(days=365)).isoformat()
+        cur.execute(
+            "UPDATE users SET is_pro = 1, pro_expires_at = ? WHERE username = ?",
+            (new_exp, u_name),
+        )
+    conn.commit()
+    return (True, team_name)
 
 
 def render_pro_tab(conn, username: str):
