@@ -62,7 +62,23 @@ def ensure_pro_schema(conn):
 
     try:
         cur.execute("""
-            CREATE TABLE IF NOT EXISTS team_rewards (
+            CREATE TABLE IF NOT EXISTS payment_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT,
+                method TEXT,
+                plan TEXT,
+                reference_note TEXT,
+                status TEXT DEFAULT 'pending',
+                created_at TEXT
+            )
+        """)
+        conn.commit()
+    except Exception:
+        pass
+
+    try:
+        cur.execute("""
+CREATE TABLE IF NOT EXISTS team_rewards (
                 reward_key TEXT PRIMARY KEY,
                 team_name TEXT,
                 total_miles REAL,
@@ -388,6 +404,98 @@ def render_pacing_card():
             st.caption(f"🌡️ Heat-adjusted target at **{p_temp}°F**: ~**{_fmt_sec(adj_sec)}** ({_fmt_sec(adj_sec / (dist_m / 1609.34))}/mi)")
 
 
+
+def _grant_pro_days(conn, username: str, days: int):
+    """Set is_pro = 1 and extend pro_expires_at by `days`."""
+    from datetime import datetime, timedelta
+    cur = conn.cursor()
+    cur.execute("SELECT pro_expires_at FROM users WHERE username = ?", (username,))
+    row = cur.fetchone()
+    base = datetime.utcnow()
+    if row and row[0]:
+        try:
+            existing = datetime.strptime(str(row[0])[:10], "%Y-%m-%d")
+            if existing > base:
+                base = existing
+        except Exception:
+            pass
+    new_exp = (base + timedelta(days=days)).strftime("%Y-%m-%d")
+    cur.execute(
+        "UPDATE users SET is_pro = 1, pro_expires_at = ? WHERE username = ?",
+        (new_exp, username),
+    )
+    conn.commit()
+    return new_exp
+
+
+def render_payment_section(conn, username: str):
+    """Render Zelle & PayPal manual upgrade instructions, request form, and admin queue."""
+    from datetime import datetime
+    zelle_info = os.environ.get("ZELLE_INFO", "").strip()
+    paypal_url = os.environ.get("PAYPAL_ME_URL", "").strip()
+    admin_user = os.environ.get("ADMIN_USERNAME", "James").strip().lower()
+
+    st.markdown("#### Upgrade with Zelle or PayPal")
+    if zelle_info or paypal_url:
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("**Zelle**")
+            if zelle_info:
+                st.info(f"Send to: **{zelle_info}**\n\nPut your username **`{username}`** in the memo.")
+            else:
+                st.caption("Set `ZELLE_INFO` in Render env vars.")
+        with c2:
+            st.markdown("**PayPal**")
+            if paypal_url:
+                st.link_button("Pay with PayPal", paypal_url, type="primary")
+                st.caption(f"Include **`{username}`** in the PayPal note.")
+            else:
+                st.caption("Set `PAYPAL_ME_URL` in Render env vars.")
+    else:
+        st.caption("Set `ZELLE_INFO` and/or `PAYPAL_ME_URL` in Render env vars to display payment instructions.")
+
+    with st.form("manual_payment_form", clear_on_submit=True):
+        st.markdown("**Already sent payment?** Submit it below for quick activation:")
+        p_method = st.selectbox("Payment Method", ["Zelle", "PayPal"])
+        p_plan = st.selectbox("Plan", ["Monthly (30 days)", "Annual (365 days)"])
+        p_note = st.text_input("Sender Name / Confirmation Note")
+        submitted = st.form_submit_button("I Sent Payment")
+        if submitted:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO payment_requests (username, method, plan, reference_note, status, created_at) VALUES (?,?,?,?,?,?)",
+                (username, p_method, p_plan, p_note.strip(), "pending", datetime.utcnow().strftime("%Y-%m-%d %H:%M")),
+            )
+            conn.commit()
+            st.success("Request submitted! Pro will be activated as soon as payment is confirmed.")
+
+    if str(username).strip().lower() == admin_user:
+        st.divider()
+        st.markdown("#### Admin: Pending Payment Requests")
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, username, method, plan, reference_note, created_at FROM payment_requests WHERE status = 'pending' ORDER BY id DESC"
+        )
+        rows = cur.fetchall() or []
+        if not rows:
+            st.caption("No pending requests.")
+        for req_id, req_user, req_method, req_plan, req_note, req_at in rows:
+            days = 365 if "Annual" in str(req_plan) else 30
+            col_a, col_b, col_c = st.columns([4, 1, 1])
+            col_a.write(f"**{req_user}** — {req_method} | {req_plan} | Note: `{req_note}` ({req_at})")
+            if col_b.button("Approve", key=f"approve_pay_{req_id}"):
+                exp = _grant_pro_days(conn, req_user, days)
+                cur.execute("UPDATE payment_requests SET status = 'approved' WHERE id = ?", (req_id,))
+                conn.commit()
+                st.success(f"Approved {req_user} until {exp}!")
+                st.rerun()
+            if col_c.button("Reject", key=f"reject_pay_{req_id}"):
+                cur.execute("UPDATE payment_requests SET status = 'rejected' WHERE id = ?", (req_id,))
+                conn.commit()
+                st.warning(f"Rejected request #{req_id}.")
+                st.rerun()
+
+
 def render_pro_tab(conn, username: str):
     """Render the Running Rivals Pro dashboard & AI Training Plan builder."""
     ensure_pro_schema(conn)
@@ -404,11 +512,7 @@ def render_pro_tab(conn, username: str):
             "- **2 Streak Freeze Off-Days/Week** (instead of 1)\n"
             "- **⚡ PRO Badge** on the Feed & Leaderboard"
         )
-        stripe_url = os.environ.get("STRIPE_PRO_PAYMENT_LINK", "")
-        if stripe_url:
-            st.link_button("Upgrade to Running Rivals Pro", stripe_url, type="primary")
-        else:
-            st.caption("Pro checkout link coming soon! (Set `STRIPE_PRO_PAYMENT_LINK` in Render env vars to activate.)")
+        render_payment_section(conn, username)
         st.divider()
         st.caption("Preview of what Pro unlocks:")
         with st.container(border=True):
