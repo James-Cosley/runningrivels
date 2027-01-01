@@ -7,6 +7,10 @@ projected finishes, weekly mini-battles, nudges, and 4-week history.
 import datetime as dt
 import math
 import streamlit as st
+try:
+    import rival_extras
+except Exception:
+    rival_extras = None
 
 try:
     from pro_plan import get_max_rivals
@@ -405,6 +409,10 @@ def render_rivals_tab(conn, my_user: str):
 
     st.divider()
 
+    # --- Rivalry Rank, XP & Weekly Nemesis Banner ---
+    if rival_extras:
+        rival_extras.render_rival_xp_banner(active_list, me_p, profiles)
+
     # --- Active Rival Head-to-Head Cards ---
     if active_list:
         sort_opt = st.radio(
@@ -482,6 +490,9 @@ def render_rivals_tab(conn, my_user: str):
                         st.caption(f"🎯 Run **{need:.1f} mi** to take the lead today ({days_left}d left in week)")
                     else:
                         st.caption(f"🛡️ Hold pace — {days_left}d left this week")
+
+                if rival_extras:
+                    rival_extras.render_rival_deep_panel(conn, my_user, opp_u, me_p, op, _send_nudge)
 
                 with st.expander(f"📊 4-Week History vs {op['display_name']}", expanded=False):
                     hist = _load_4wk_history(conn, my_user, opp_u)
