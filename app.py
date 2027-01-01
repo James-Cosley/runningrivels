@@ -184,6 +184,20 @@ st.markdown("""
 conn, is_turso = db.init_db()
 cur = conn.cursor()
 
+@st.cache_data(ttl=60, show_spinner=False)
+def _cached_handicap_stats(_cur_dummy=None):
+    return cur.execute(
+        """
+        SELECT u.username,
+               COALESCE(u.display_name, u.username) AS dn,
+               COALESCE(SUM(CASE WHEN r.run_date >= date('now', '-28 days') THEN r.distance_mi ELSE 0 END), 0) / 4.0 AS base_mi,
+               COALESCE(SUM(CASE WHEN r.run_date >= date('now', '-7 days') THEN r.distance_mi ELSE 0 END), 0) AS wk_mi
+        FROM users u
+        LEFT JOIN runs r ON u.username = r.username
+        GROUP BY u.username, u.display_name
+        """
+    ).fetchall()
+
 # Safe migrations for new columns & tables
 for sql in [
     "ALTER TABLE runs ADD COLUMN photo_b64 TEXT DEFAULT ''",
@@ -766,17 +780,8 @@ with tab_rank:
         ).fetchone()
         _my_wk = float(_my_wk_row[0]) if _my_wk_row and _my_wk_row[0] else 0.0
 
-        _stats = cur.execute(
-            """
-            SELECT u.username,
-                   COALESCE(u.display_name, u.username) AS dn,
-                   COALESCE(SUM(CASE WHEN r.run_date >= date('now', '-28 days') THEN r.distance_mi ELSE 0 END), 0) / 4.0 AS base_mi,
-                   COALESCE(SUM(CASE WHEN r.run_date >= date('now', '-7 days') THEN r.distance_mi ELSE 0 END), 0) AS wk_mi
-            FROM users u
-            LEFT JOIN runs r ON u.username = r.username
-            GROUP BY u.username, u.display_name
-            """
-        ).fetchall()
+        _stats = _cached_handicap_stats()
+
         for _u, _dn, _u_base_raw, _u_wk_raw in _stats:
             _u_base = float(_u_base_raw) if _u_base_raw else 10.0
             _u_wk = float(_u_wk_raw) if _u_wk_raw else 0.0
