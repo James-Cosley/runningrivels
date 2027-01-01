@@ -525,27 +525,50 @@ with tab_feed:
                 key="rr_workout_feel",
             )
 
+        # Pull last 7 days of logged mileage from DB (safe fallback if schema differs)
+        _wk_miles = 0.0
+        try:
+            _since = (_dt.date.today() - _dt.timedelta(days=7)).isoformat()
+            cur.execute(
+                "SELECT COALESCE(SUM(distance), 0) FROM runs WHERE username = ? AND run_date >= ?",
+                (me["username"], _since),
+            )
+            _row = cur.fetchone()
+            _wk_miles = float(_row[0] or 0.0) if _row else 0.0
+        except Exception:
+            _wk_miles = float(me.get("avg_weekly_miles") or 0.0)
+
+        # Scale factor relative to a 20 mi/wk baseline (clamped 0.7x to 1.4x)
+        _base_mi = _wk_miles if _wk_miles >= 3.0 else float(me.get("avg_weekly_miles") or 20.0)
+        _scale = max(0.7, min(1.4, _base_mi / 20.0))
+
+        def _rng(lo: int, hi: int) -> str:
+            return f"{round(lo * _scale / 5) * 5}–{round(hi * _scale / 5) * 5} min"
+
         _dow = _dt.date.today().weekday()  # 0=Mon .. 6=Sun
         _plan = {
-            0: ("Easy Run + Strides", "25–35 min easy conversational pace, then 4×100m relaxed strides."),
-            1: ("Track / Speed Session", f"Warm up 10 min, then {_w_ev}-paced repeats with full jog recovery, cool down 10 min."),
-            2: ("Easy Recovery Run", "20–30 min very easy pace to keep legs loose."),
-            3: ("Tempo / Threshold", "Warm up 10 min, 15–20 min comfortably hard steady effort, cool down 10 min."),
-            4: ("Pre-Meet / Shakeout", "15–20 min easy jog + dynamic drills and 3–4 light strides."),
-            5: ("Long Run (or Race Day)", "40–60 min steady aerobic pace — keep it controlled."),
-            6: ("Rest or Light Cross-Training", "Take a full rest day, stretch, or do 20–30 min easy cycling/walking."),
+            0: ("Easy Run + Strides", f"{_rng(25, 35)} easy conversational pace, then 4×100m relaxed strides."),
+            1: ("Track / Speed Session", f"Warm up {_rng(10, 15)}, then {_w_ev}-paced repeats with full jog recovery, cool down 10 min."),
+            2: ("Easy Recovery Run", f"{_rng(20, 30)} very easy pace to keep legs loose."),
+            3: ("Tempo / Threshold", f"Warm up 10 min, {_rng(15, 20)} comfortably hard steady effort, cool down 10 min."),
+            4: ("Pre-Meet / Shakeout", f"{_rng(15, 20)} easy jog + dynamic drills and 3–4 light strides."),
+            5: ("Long Run (or Race Day)", f"{_rng(40, 55)} steady aerobic pace — keep it controlled."),
+            6: ("Rest or Light Cross-Training", f"Take a full rest day, stretch, or do {_rng(20, 30)} easy cycling/walking."),
         }
         _title, _desc = _plan[_dow]
 
         if _w_feel == "Legs feel heavy / tired":
             _title = "Recovery Swap: Easy Day or Rest"
-            _desc = "Listen to your body — swap today for 15–25 min very easy jogging, light stretching, or a full rest day."
+            _desc = f"Listen to your body — swap today for {_rng(15, 25)} very easy jogging, light stretching, or a full rest day."
         elif _w_feel == "Fresh & ready to push" and _dow in (0, 2, 4):
             _desc += " Since you're feeling good, keep the final mile slightly quicker while staying relaxed."
 
         st.markdown(f"**{_title}**")
         st.write(_desc)
-        st.caption("Always adjust distance and intensity based on your coach's plan and how your body feels.")
+        if _wk_miles >= 3.0:
+            st.caption(f"Scaled to your recent 7-day mileage (**{_wk_miles:.1f} mi**). Always adjust based on your coach's plan and how your body feels.")
+        else:
+            st.caption("Using default baseline (~20 mi/wk) until you log a few runs. Always adjust based on your coach's plan and how your body feels.")
 
     my_wk = db.get_weekly_mileage(cur, me["username"])
     goal_mi = float(me.get("weekly_goal_mi") or 25.0)
