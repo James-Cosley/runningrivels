@@ -1,659 +1,543 @@
+"""
+Running Rivals — Smart Matchmaking & Head-to-Head Rivalry Engine
+Includes PR/mileage/streak-based rival matching, live tug-of-war bars,
+projected finishes, weekly mini-battles, nudges, and 4-week history.
+"""
+
+import datetime as dt
+import math
+import streamlit as st
+
 try:
     from pro_plan import get_max_rivals
 except Exception:
-    get_max_rivals = lambda conn, u: 5
-
-"""Rival Challenge, Handicap & Notification System for Running Rivals."""
-import streamlit as st
-from datetime import datetime
+    def get_max_rivals(conn, username: str) -> int:
+        return 5
 
 
-def ensure_challenge_tables(conn):
-    """Creates tables for rival challenges, results, notifications, and profile link."""
+# =====================================================================
+# 1. SCHEMA & SAFETY HELPERS
+# =====================================================================
+
+def ensure_rival_schema(conn):
+    """Create rival_challenges and rival_nudges tables if missing."""
     cur = conn.cursor()
-    cur.execute("""
+    for sql in (
+        """
         CREATE TABLE IF NOT EXISTS rival_challenges (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            challenger_username TEXT NOT NULL,
-            rival_username TEXT NOT NULL,
-            event_name TEXT NOT NULL,
-            upcoming_race TEXT NOT NULL,
-            upcoming_race_date TEXT DEFAULT '',
-            challenger_baseline_sec REAL NOT NULL,
-            rival_baseline_sec REAL NOT NULL,
-            handicap_sec REAL NOT NULL,
-            handicap_beneficiary TEXT NOT NULL,
+            challenger TEXT NOT NULL,
+            opponent TEXT NOT NULL,
             status TEXT DEFAULT 'active',
-            created_at TEXT DEFAULT ''
+            created_at TEXT,
+            UNIQUE(challenger, opponent)
         )
-    """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS challenge_results (
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS rival_nudges (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            challenge_id INTEGER NOT NULL,
-            race_name TEXT NOT NULL,
-            race_date TEXT DEFAULT '',
-            challenger_time_sec REAL NOT NULL,
-            rival_time_sec REAL NOT NULL,
-            adjusted_challenger_sec REAL NOT NULL,
-            adjusted_rival_sec REAL NOT NULL,
-            winner_username TEXT NOT NULL,
-            pct_margin REAL NOT NULL,
-            points_awarded INTEGER NOT NULL,
-            created_at TEXT DEFAULT ''
-        )
-    """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS rival_notifications (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            recipient_username TEXT NOT NULL,
-            sender_username TEXT NOT NULL,
-            sender_display_name TEXT NOT NULL,
+            sender TEXT NOT NULL,
+            receiver TEXT NOT NULL,
             message TEXT NOT NULL,
-            handicap_summary TEXT NOT NULL,
-            is_read INTEGER DEFAULT 0,
-            created_at TEXT DEFAULT ''
+            created_at TEXT
         )
-    """)
-    for col_def in ["athletic_net_url TEXT DEFAULT ''"]:
+        """,
+    ):
         try:
-            cur.execute(f"ALTER TABLE users ADD COLUMN {col_def}")
+            cur.execute(sql)
+            conn.commit()
         except Exception:
             pass
-    conn.commit()
 
 
-def parse_time_to_sec(val: str) -> float | None:
-    """Parses '4:32.15', '16:12', or '58.4' into seconds."""
-    if not val:
-        return None
-    s = str(val).strip()
-    if not s:
-        return None
+def _safe_exec(cur, sql: str, params=()):
+    """Execute SQL safely with tuple params for Turso/libsql compatibility."""
     try:
-        parts = s.split(":")
-        if len(parts) == 1:
-            return float(parts[0])
-        elif len(parts) == 2:
+        cur.execute(sql, tuple(params))
+        return cur.fetchall() or []
+    except Exception:
+        return []
+
+
+def _parse_pr_seconds(pr_str):
+    """Parse '4:52' or '16:30.5' or '1:02:10' into total seconds."""
+    if not pr_str:
+        return None
+    s = str(pr_str).strip()
+    if not s or s.lower() in ("none", "n/a", "-"):
+        return None
+    parts = s.split(":")
+    try:
+        if len(parts) == 2:
             return int(parts[0]) * 60 + float(parts[1])
-        elif len(parts) == 3:
+        if len(parts) == 3:
             return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+        return float(s)
     except Exception:
         return None
-    return None
 
 
-def fmt_sec(sec: float | None) -> str:
-    """Formats seconds back into M:SS.xx or SS.xx."""
-    if sec is None or sec <= 0:
-        return "?"
-    m = int(sec // 60)
-    r = sec - m * 60
-    if m > 0:
-        return f"{m}:{r:05.2f}"
-    return f"{r:.2f}s"
+def _fmt_sec(sec):
+    if sec is None:
+        return "—"
+    sec = int(round(sec))
+    m, s = divmod(sec, 60)
+    return f"{m}:{s:02d}"
 
 
-
-def extract_athletic_net_athlete(url: str) -> tuple[str | None, str | None]:
-    """Extracts (athlete_id, display_name) from an Athletic.net URL."""
-    import re
-    import urllib.request
-
-    if not url or "athletic.net" not in url.lower():
-        return None, None
-
-    m = re.search(r"/athlete/(\d+)", url)
-    athlete_id = m.group(1) if m else None
-
-    # Best-effort fetch of the athlete's name from the page <title>
-    display_name = None
-    try:
-        req = urllib.request.Request(
-            url.strip(),
-            headers={"User-Agent": "Mozilla/5.0 (compatible; RunningRivals/1.0)"},
-        )
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            html = resp.read().decode("utf-8", errors="ignore")
-        tm = re.search(r"<title>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
-        if tm:
-            raw_title = tm.group(1).strip()
-            # Typically "First Last - Track & Field Profile - Athletic.net"
-            display_name = raw_title.split(" - ")[0].split(" | ")[0].strip()
-    except Exception:
-        display_name = None
-
-    return athlete_id, display_name
+def _week_bounds(today=None, weeks_ago=0):
+    """Return (monday_date, sunday_date) ISO strings."""
+    d = today or dt.date.today()
+    mon = d - dt.timedelta(days=d.weekday()) - dt.timedelta(weeks=weeks_ago)
+    sun = mon + dt.timedelta(days=6)
+    return mon.isoformat(), sun.isoformat()
 
 
-def get_runner_stats(conn, username: str, event_col: str = "pr_1600"):
-    """Returns (display_name, pr_sec, avg_sec, recent_races)."""
+def _calc_streak(date_strs):
+    """Simple consecutive-day streak calculator allowing today to be unlogged."""
+    if not date_strs:
+        return 0
+    days = {dt.date.fromisoformat(str(x)[:10]) for x in date_strs if x}
+    today = dt.date.today()
+    cur_d = today if today in days else today - dt.timedelta(days=1)
+    streak = 0
+    while cur_d in days:
+        streak += 1
+        cur_d -= dt.timedelta(days=1)
+    return streak
+
+
+# =====================================================================
+# 2. RUNNER STATS LOADER
+# =====================================================================
+
+def _load_all_runner_profiles(conn):
+    """Load user profiles + 7-day, 28-day, streak, and PR metrics."""
     cur = conn.cursor()
-    cur.execute(
-        f"SELECT COALESCE(display_name, username), COALESCE({event_col}, '') FROM users WHERE username = ?",
-        (username,),
+    today = dt.date.today()
+    mon_str, sun_str = _week_bounds(today, 0)
+    since_28 = (today - dt.timedelta(days=28)).isoformat()
+    since_90 = (today - dt.timedelta(days=90)).isoformat()
+
+    users_rows = _safe_exec(
+        cur,
+        """SELECT username,
+                  COALESCE(display_name, username),
+                  COALESCE(team, ''),
+                  COALESCE(city, ''),
+                  COALESCE(grad_year, ''),
+                  COALESCE(pr_800, ''),
+                  COALESCE(pr_1600, ''),
+                  COALESCE(pr_3200, ''),
+                  COALESCE(pr_5k, ''),
+                  COALESCE(is_pro, 0)
+           FROM users""",
     )
-    row = cur.fetchone()
-    if not row:
-        return username, None, None, []
-    dn, pr_str = row
-    pr_sec = parse_time_to_sec(pr_str)
 
-    # Pull past race times from logs/results if available, else fall back to PR as baseline
-    recent = []
-    try:
-        cur.execute(
-            "SELECT race_name, race_date, challenger_time_sec FROM challenge_results "
-            "WHERE challenger_username = ? OR rival_username = ? ORDER BY id DESC LIMIT 5",
-            (username, username),
-        )
-        recent = cur.fetchall() or []
-    except Exception:
-        recent = []
+    profiles = {}
+    for row in users_rows:
+        u = str(row[0])
+        profiles[u] = {
+            "username": u,
+            "display_name": str(row[1] or u),
+            "team": str(row[2] or ""),
+            "city": str(row[3] or ""),
+            "grad_year": str(row[4] or ""),
+            "pr_800": _parse_pr_seconds(row[5]),
+            "pr_1600": _parse_pr_seconds(row[6]),
+            "pr_3200": _parse_pr_seconds(row[7]),
+            "pr_5k": _parse_pr_seconds(row[8]),
+            "is_pro": bool(int(row[9] or 0)),
+            "wk_miles": 0.0,
+            "wk_runs": 0,
+            "wk_days": set(),
+            "wk_longest": 0.0,
+            "mi_28d": 0.0,
+            "dates_90d": [],
+            "streak": 0,
+            "avg_wk_miles": 0.0,
+        }
 
-    times = [r[2] for r in recent if r[2] and r[2] > 0]
-    avg_sec = sum(times) / len(times) if times else pr_sec
-    return dn, pr_sec, avg_sec, recent
-
-
-def compute_handicap(challenger_user: str, challenger_avg: float, rival_user: str, rival_avg: float):
-    """Calculates fair handicap from average race baselines. Returns (handicap_sec, beneficiary_user, summary)."""
-    diff = abs(challenger_avg - rival_avg)
-    if diff < 0.01:
-        return 0.0, "even", "Even match (0.00s handicap)"
-    if challenger_avg > rival_avg:
-        return diff, challenger_user, f"+{diff:.2f}s head start for challenger"
-    return diff, rival_user, f"+{diff:.2f}s head start for rival"
-
-
-def render_signup_athletic_link(conn, username: str):
-    """Optional Athletic.net link step shown right after sign-up or in account setup."""
-    ensure_challenge_tables(conn)
-    with st.expander("🔗 Link Your Athlete Profile (Optional)", expanded=False):
-        st.caption("Connect your official athlete page so Running Rivals can sync your baseline PRs automatically. Source links stay hidden on rival cards.")
-        cur = conn.cursor()
-        cur.execute("SELECT COALESCE(athletic_net_url, '') FROM users WHERE username = ?", (username,))
-        row = cur.fetchone()
-        curr_url = row[0] if row else ""
-        with st.form("rr_link_anet_form"):
-            url_in = st.text_input("Athlete Profile URL or ID", value=curr_url, placeholder="https://example.com/athlete/...")
-            if st.form_submit_button("Save Profile Link"):
-                cur.execute("UPDATE users SET athletic_net_url = ? WHERE username = ?", (url_in.strip(), username))
-                conn.commit()
-                st.success("Profile linked! Your stats are ready for Rival Challenges.")
-
-
-def render_notifications(conn, username: str):
-    """Displays incoming challenge notifications (view-only, no accept button yet)."""
-    ensure_challenge_tables(conn)
-    cur = conn.cursor()
-    cur.execute(
-        "SELECT id, sender_display_name, message, handicap_summary, created_at, is_read "
-        "FROM rival_notifications WHERE recipient_username = ? ORDER BY id DESC LIMIT 10",
-        (username,),
+    runs_rows = _safe_exec(
+        cur,
+        """SELECT username, distance_mi, run_date
+           FROM runs
+           WHERE run_date >= ?""",
+        (since_90,),
     )
-    notifs = cur.fetchall()
-    if not notifs:
-        return
-    unread = sum(1 for n in notifs if n[5] == 0)
-    st.markdown(f"### 🔔 Notifications ({unread} new)")
-    for nid, s_dn, msg, h_sum, ts, is_read in notifs:
-        badge = "🔔 NEW" if is_read == 0 else "Read"
-        st.info(f"**{badge}** • **{s_dn}** challenged you • {msg}\n\n**Handicap:** {h_sum} • *{ts}*")
-    if unread > 0:
-        if st.button("Mark Notifications Read", key="rr_mark_notifs_read"):
-            cur.execute("UPDATE rival_notifications SET is_read = 1 WHERE recipient_username = ?", (username,))
-            conn.commit()
-            st.rerun()
+    for uname, dist, rdate in runs_rows:
+        u = str(uname)
+        if u not in profiles:
+            continue
+        p = profiles[u]
+        d_mi = float(dist or 0.0)
+        d_str = str(rdate or "")[:10]
+        if not d_str:
+            continue
+        p["dates_90d"].append(d_str)
+        if d_str >= since_28:
+            p["mi_28d"] += d_mi
+        if mon_str <= d_str <= sun_str:
+            p["wk_miles"] += d_mi
+            p["wk_runs"] += 1
+            p["wk_days"].add(d_str)
+            if d_mi > p["wk_longest"]:
+                p["wk_longest"] = d_mi
+
+    for p in profiles.values():
+        p["streak"] = _calc_streak(p["dates_90d"])
+        p["avg_wk_miles"] = round(p["mi_28d"] / 4.0, 1)
+        p["wk_consistency"] = len(p["wk_days"])
+
+    return profiles
 
 
-def render_rival_challenges(conn, me: dict):
-    """Main Rival Challenge hub: pick up to 5 rivals, set upcoming race, handicap, points & leaderboard."""
-    ensure_challenge_tables(conn)
-    my_user = me.get("username", "")
-    my_dn = me.get("display_name") or my_user
-
-    st.markdown("## ⚔️ Rival Challenges & Handicap Leaderboard")
-    render_signup_athletic_link(conn, my_user)
-    render_notifications(conn, my_user)
-
+def _load_4wk_history(conn, user_a: str, user_b: str):
+    """Return list of dicts for the last 4 weeks comparing user_a vs user_b."""
     cur = conn.cursor()
-    # Count active challenges (max 5)
-    cur.execute(
-        "SELECT id, rival_username, event_name, upcoming_race, upcoming_race_date, "
-        "challenger_baseline_sec, rival_baseline_sec, handicap_sec, handicap_beneficiary "
-        "FROM rival_challenges WHERE challenger_username = ? AND status = 'active' ORDER BY id DESC",
+    today = dt.date.today()
+    history = []
+    for w in range(4):
+        mon_s, sun_s = _week_bounds(today, w)
+        rows = _safe_exec(
+            cur,
+            """SELECT username, COALESCE(SUM(distance_mi), 0)
+               FROM runs
+               WHERE username IN (?, ?) AND run_date BETWEEN ? AND ?
+               GROUP BY username""",
+            (user_a, user_b, mon_s, sun_s),
+        )
+        totals = {str(r[0]): float(r[1] or 0) for r in rows}
+        label = "This Week" if w == 0 else f"{w} wk{'s' if w > 1 else ''} ago"
+        history.append({
+            "Week": label,
+            user_a: round(totals.get(user_a, 0.0), 1),
+            user_b: round(totals.get(user_b, 0.0), 1),
+            "Winner": "You" if totals.get(user_a, 0) > totals.get(user_b, 0)
+            else ("Tie" if totals.get(user_a, 0) == totals.get(user_b, 0) else user_b),
+        })
+    return history
+
+
+# =====================================================================
+# 3. SMART MATCHMAKING ALGORITHM
+# =====================================================================
+
+def compute_match_score(me_p: dict, other_p: dict):
+    """
+    Score how closely matched two runners are (0-100).
+    Returns (score_int, reasons_list).
+    """
+    score = 0
+    reasons = []
+
+    # 1. Average Weekly Mileage Closeness (up to 40 pts)
+    my_avg = max(me_p["avg_wk_miles"], me_p["wk_miles"])
+    ot_avg = max(other_p["avg_wk_miles"], other_p["wk_miles"])
+    diff_mi = abs(my_avg - ot_avg)
+    if my_avg == 0 and ot_avg == 0:
+        score += 15
+        reasons.append("🆕 Fresh start")
+    elif diff_mi <= 2.0:
+        score += 40
+        reasons.append(f"⚡ Within {diff_mi:.1f} mi/wk")
+    elif diff_mi <= 5.0:
+        score += 32
+        reasons.append(f"⚡ Within {diff_mi:.1f} mi/wk")
+    elif diff_mi <= 10.0:
+        score += 22
+        reasons.append(f"📏 {diff_mi:.1f} mi/wk gap")
+    elif diff_mi <= 20.0:
+        score += 12
+    else:
+        score += 4
+
+    # 2. PR Closeness (up to 30 pts) — checks 1600m, 3200m, 5k
+    best_pr_pts = 0
+    best_pr_reason = None
+    for key, label, tight, mid in (
+        ("pr_1600", "1600m", 10, 25),
+        ("pr_3200", "3200m", 20, 50),
+        ("pr_5k", "5K", 30, 75),
+    ):
+        a, b = me_p.get(key), other_p.get(key)
+        if a and b:
+            d = abs(a - b)
+            if d <= tight and 30 > best_pr_pts:
+                best_pr_pts = 30
+                best_pr_reason = f"⏱️ {label} within {int(d)}s"
+            elif d <= mid and 20 > best_pr_pts:
+                best_pr_pts = 20
+                best_pr_reason = f"⏱️ {label} within {int(d)}s"
+            elif d <= mid * 2 and 10 > best_pr_pts:
+                best_pr_pts = 10
+                best_pr_reason = f"⏱️ Similar {label}"
+    score += best_pr_pts
+    if best_pr_reason:
+        reasons.append(best_pr_reason)
+
+    # 3. Streak Similarity (up to 15 pts)
+    s_diff = abs(me_p["streak"] - other_p["streak"])
+    if s_diff <= 2 and (me_p["streak"] > 0 or other_p["streak"] > 0):
+        score += 15
+        reasons.append(f"🔥 Similar streak ({other_p['streak']}d)")
+    elif s_diff <= 5:
+        score += 10
+    elif other_p["streak"] >= 3:
+        score += 5
+
+    # 4. Same Team / City / Grad Year bonuses (up to 15 pts)
+    if me_p["team"] and me_p["team"].lower() == other_p["team"].lower():
+        score += 8
+        reasons.append("👥 Teammate")
+    if me_p["city"] and me_p["city"].lower() == other_p["city"].lower():
+        score += 4
+        reasons.append("📍 Same city")
+    if me_p["grad_year"] and me_p["grad_year"] == other_p["grad_year"]:
+        score += 3
+        reasons.append(f"🎓 Class of {other_p['grad_year']}")
+
+    return min(100, int(score)), reasons
+
+
+# =====================================================================
+# 4. ACTIVE RIVALS CRUD & NUDGES
+# =====================================================================
+
+def _get_active_rivals(conn, my_user: str):
+    cur = conn.cursor()
+    rows = _safe_exec(
+        cur,
+        """SELECT opponent FROM rival_challenges
+           WHERE challenger = ? AND status = 'active'""",
         (my_user,),
     )
-    active_list = cur.fetchall()
+    return [str(r[0]) for r in rows]
 
-    _max_rivals = get_max_rivals(conn, my_user)
-    st.markdown(f"### Active Rivals ({len(active_list)}/{_max_rivals})")
 
-    # --- Add / Challenge New Rival ---
-    if len(active_list) < _max_rivals:
+def _add_rival(conn, my_user: str, opponent: str):
+    cur = conn.cursor()
+    try:
         cur.execute(
-            "SELECT username, COALESCE(display_name, username) FROM users WHERE username != ? ORDER BY display_name",
-            (my_user,),
+            """INSERT OR REPLACE INTO rival_challenges (challenger, opponent, status, created_at)
+               VALUES (?, ?, 'active', ?)""",
+            (my_user, opponent, dt.datetime.utcnow().isoformat()),
         )
-        candidates = cur.fetchall()
-        cand_map = {f"{dn}": un for un, dn in candidates}
+        conn.commit()
+    except Exception:
+        pass
 
-        event_options = {
-            "1600m": "pr_1600",
-            "800m": "pr_800",
-            "400m": "pr_400",
-            "200m": "pr_200",
-            "100m": "pr_100",
-            "3200m": "pr_3200",
-            "5K XC": "pr_5k",
-        }
 
-        with st.expander("➕ Challenge Any Rival", expanded=True):
-            mode = st.radio(
-                "Who do you want to challenge?",
-                ["Existing Athlete", "Paste Profile URL", "Someone New (Type Name & PR)"],
-                horizontal=True,
-                key="rr_pick_mode",
-            )
-            c1, c2 = st.columns(2)
-            rival_un = ""
-            r_dn = ""
-            r_pr = None
-            r_avg = None
+def _remove_rival(conn, my_user: str, opponent: str):
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "DELETE FROM rival_challenges WHERE challenger = ? AND opponent = ?",
+            (my_user, opponent),
+        )
+        conn.commit()
+    except Exception:
+        pass
 
-            with c1:
-                event_label = st.selectbox("Event", list(event_options.keys()))
-                event_col = event_options[event_label]
 
-                rival_anet_url = ""
-                if mode == "Existing Athlete" and cand_map:
-                    pick_dn = st.selectbox("Choose Rival", list(cand_map.keys()))
-                    rival_un = cand_map[pick_dn]
-                    r_dn, r_pr, r_avg, _ = get_runner_stats(conn, rival_un, event_col)
-                elif mode == "Paste Profile URL":
-                    my_anet_url = st.text_input(
-                        "Your Athletic.net URL",
-                        value=me.get("athletic_url", ""),
-                        placeholder="https://www.athletic.net/athlete/12345678/",
-                        key="rr_in_my_url",
-                    ).strip()
-                    rival_anet_url = st.text_input(
-                        "Rival's Athletic.net URL (optional — leave blank for our pick)",
-                        placeholder="https://www.athletic.net/athlete/87654321/",
-                        key="rr_in_rival_url",
-                    ).strip()
-                    if my_anet_url:
-                        my_id, _ = extract_athletic_net_athlete(my_anet_url)
-                        if not my_id:
-                            st.warning("Paste a valid Athletic.net profile URL containing `/athlete/<id>`.")
-                        elif rival_anet_url:
-                            fetched_id, fetched_name = extract_athletic_net_athlete(rival_anet_url)
-                            if not fetched_id:
-                                st.warning("Paste a valid Athletic.net URL for your rival, or leave it blank for our auto-match.")
-                            else:
-                                r_dn = fetched_name or f"Athlete {fetched_id}"
-                                rival_un = f"anet_{fetched_id}"
-                                r_pr = 0.0
-                                r_avg = 0.0
-                        else:
-                            import matcher
-                            _ev = event_label if "event_label" in locals() else "1600m"
-                            _pr = me.get(event_col, "") if "event_col" in locals() else "5:00.00"
-                            with st.spinner("Finding a rival with our auto-match..."):
-                                found = matcher.search_athletic_net_one_call(
-                                    me.get("city", ""), _ev, _pr or "5:00.00", me.get("gender", "M"), limit=1
-                                )
-                            if found:
-                                pick = found[0]
-                                r_dn = pick.get("display_name") or "Auto-Matched Rival"
-                                rival_un = pick.get("username") or f"ai_rival_{my_id}"
-                                r_pr = parse_time_to_sec(pick.get("pr_display", ""))
-                                r_avg = r_pr
-                                st.info(f"Our pick: **{r_dn}** ({pick.get('event', _ev)}: {pick.get('pr_display', 'N/A')})")
-                            else:
-                                err = getattr(matcher, "LAST_ERROR", "") or "No rival found — paste a rival URL instead."
-                                st.error(f"Auto-match failed: {err}")
-                else:
-                    if mode == "Existing Athlete" and not cand_map:
-                        st.caption("No other accounts yet?type anyone's name below.")
-                    custom_name = st.text_input("Rival's Name", placeholder="e.g., Alex Rivera")
-                    custom_pr = st.text_input(f"Rival's {event_label} PR (or Avg Time)", placeholder="e.g., 4:38.00")
-                    if custom_name.strip():
-                        r_dn = custom_name.strip()
-                        slug = "".join(ch.lower() for ch in r_dn if ch.isalnum() or ch == "_").strip("_") or "rival"
-                        rival_un = f"rival_{slug}"
-                        r_pr = parse_time_to_sec(custom_pr)
-                        r_avg = r_pr
+def _send_nudge(conn, sender: str, receiver: str, message: str):
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO rival_nudges (sender, receiver, message, created_at)
+               VALUES (?, ?, ?, ?)""",
+            (sender, receiver, message, dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M")),
+        )
+        conn.commit()
+    except Exception:
+        pass
 
-            with c2:
-                upcoming_race = "Next Race"
-                upcoming_date = ""
 
-            _, my_pr, my_avg, _ = get_runner_stats(conn, my_user, event_col)
+def _get_recent_nudges(conn, my_user: str, limit: int = 5):
+    cur = conn.cursor()
+    return _safe_exec(
+        cur,
+        """SELECT sender, message, created_at FROM rival_nudges
+           WHERE receiver = ?
+           ORDER BY id DESC LIMIT ?""",
+        (my_user, limit),
+    )
 
-            st.caption(
-                f"**Your Stats:** PR {fmt_sec(my_pr)} • Avg Baseline {fmt_sec(my_avg)}  |  "
-                f"**{r_dn}:** PR {fmt_sec(r_pr)} • Avg Baseline {fmt_sec(r_avg)}"
-            )
 
-            # Live handicap preview
-            h_sec, h_who, h_desc = 0.0, "even", "Enter baseline times for both runners to compute handicap."
-            if my_avg and r_avg:
-                h_sec, h_who, h_desc = compute_handicap(my_user, my_avg, rival_un, r_avg)
-                who_label = my_dn if h_who == my_user else (r_dn if h_who == rival_un else "Neither (Even)")
-                st.success(f"**Running Rivals Handicap:** {h_sec:.2f}s advantage to **{who_label}**")
+# =====================================================================
+# 5. MAIN UI RENDERER
+# =====================================================================
+
+def render_rivals_tab(conn, my_user: str):
+    """Render the upgraded Smart Matchmaking & Head-to-Head Rivals tab."""
+    ensure_rival_schema(conn)
+    if not my_user:
+        st.info("Sign in to find closely matched rivals.")
+        return
+
+    profiles = _load_all_runner_profiles(conn)
+    if my_user not in profiles:
+        st.warning("Runner profile not found yet. Log a run or update your profile!")
+        return
+
+    me_p = profiles[my_user]
+    max_rivals = get_max_rivals(conn, my_user)
+    active_list = [u for u in _get_active_rivals(conn, my_user) if u in profiles]
+
+    # --- Top Summary Metrics ---
+    winning = sum(1 for u in active_list if me_p["wk_miles"] > profiles[u]["wk_miles"])
+    trailing = sum(1 for u in active_list if me_p["wk_miles"] < profiles[u]["wk_miles"])
+    combined_mi = me_p["wk_miles"] + sum(profiles[u]["wk_miles"] for u in active_list)
+
+    st.markdown(f"### ⚔️ Active Rivals ({len(active_list)}/{max_rivals})")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Active Rivals", f"{len(active_list)} / {max_rivals}")
+    m2.metric("Winning This Week", f"{winning} 🔥")
+    m3.metric("Trailing", f"{trailing} ⚡")
+    m4.metric("Rival Pool Miles", f"{combined_mi:.1f} mi")
+
+    # --- Incoming Nudges Inbox ---
+    nudges = _get_recent_nudges(conn, my_user, limit=3)
+    if nudges:
+        with st.expander(f"📣 Recent Rival Nudges ({len(nudges)})", expanded=False):
+            for snd, msg, ts in nudges:
+                st.write(f"**{snd}**: _{msg}_ · `{ts}`")
+
+    st.divider()
+
+    # --- Active Rival Head-to-Head Cards ---
+    if active_list:
+        sort_opt = st.radio(
+            "Sort Active Rivals:",
+            ["Closest Race", "Biggest Lead", "Alphabetical"],
+            horizontal=True,
+            key="rival_sort_mode",
+        )
+        if sort_opt == "Closest Race":
+            active_list.sort(key=lambda u: abs(me_p["wk_miles"] - profiles[u]["wk_miles"]))
+        elif sort_opt == "Biggest Lead":
+            active_list.sort(key=lambda u: -(me_p["wk_miles"] - profiles[u]["wk_miles"]))
+        else:
+            active_list.sort(key=lambda u: profiles[u]["display_name"].lower())
+
+        days_elapsed = max(1, dt.date.today().weekday() + 1)
+        days_left = max(0, 7 - days_elapsed)
+
+        for opp_u in active_list:
+            op = profiles[opp_u]
+            diff = me_p["wk_miles"] - op["wk_miles"]
+            total_pair = me_p["wk_miles"] + op["wk_miles"]
+            ratio = 0.5 if total_pair == 0 else min(1.0, max(0.0, me_p["wk_miles"] / total_pair))
+            match_pct, reasons = compute_match_score(me_p, op)
+
+            # Projected Sunday finish based on current pace
+            my_proj = (me_p["wk_miles"] / days_elapsed) * 7.0
+            op_proj = (op["wk_miles"] / days_elapsed) * 7.0
+
+            pro_tag = " ⚡ PRO" if op["is_pro"] else ""
+            if diff > 0.05:
+                status = f"🔥 **Leading by +{diff:.1f} mi**"
+            elif diff < -0.05:
+                status = f"⚡ **Behind by {abs(diff):.1f} mi**"
             else:
-                st.info(h_desc)
+                status = "🤝 **Dead Heat**"
 
-            if st.button("⚔️ Send Challenge", type="primary"):
-                if not upcoming_race.strip():
-                    st.error("Enter an upcoming race name first.")
-                elif not (my_avg and r_avg):
-                    st.error("Both athletes need a valid PR or average race time for this event first.")
-                else:
-                    # Auto-create athlete record if this is a custom/new rival
-                    cur.execute("SELECT 1 FROM users WHERE username = ?", (rival_un,))
-                    if not cur.fetchone():
-                        try:
-                            cur.execute(
-                                f"INSERT INTO users (username, display_name, password_hash, {event_col}, athletic_net_url) VALUES (?, ?, '', ?, ?)",
-                                (rival_un, r_dn, fmt_sec(r_pr), rival_anet_url if 'rival_anet_url' in locals() else ""),
-                            )
-                        except Exception:
-                            pass
-                    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-                    cur.execute(
-                        """
-                        INSERT INTO rival_challenges
-                        (challenger_username, rival_username, event_name, upcoming_race, upcoming_race_date,
-                         challenger_baseline_sec, rival_baseline_sec, handicap_sec, handicap_beneficiary, status, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
-                        """,
-                        (my_user, rival_un, event_label, upcoming_race.strip(), upcoming_date.strip(),
-                         my_avg, r_avg, h_sec, h_who, now_str),
+            with st.container(border=True):
+                h1, h2 = st.columns([3, 1])
+                with h1:
+                    st.markdown(
+                        f"#### {op['display_name']}{pro_tag} · `{match_pct}% Match`  \n"
+                        f"{status} · Team: `{op['team'] or 'Independent'}`"
                     )
-                    who_label = my_dn if h_who == my_user else (r_dn if h_who == rival_un else "Even match")
-                    cur.execute(
-                        """
-                        INSERT INTO rival_notifications
-                        (recipient_username, sender_username, sender_display_name, message, handicap_summary, is_read, created_at)
-                        VALUES (?, ?, ?, ?, ?, 0, ?)
-                        """,
-                        (
-                            rival_un, my_user, my_dn,
-                            f"{event_label} at {upcoming_race.strip()}",
-                            f"{h_sec:.2f}s head start to {who_label}",
-                            now_str,
-                        ),
-                    )
-                    conn.commit()
-                    st.success(f"Challenge sent to **{r_dn}**! They received a notification with the handicap.")
-                    st.rerun()
-
-    else:
-        st.warning(f"You have reached the maximum of **{_max_rivals} active challenges**. Remove a rival below (or upgrade to Pro for 10) to add a new one.")
-
-# --- Active Rivals, Season Status, Leaderboard & Remove Button ---
-    for cid, r_un, ev_name, up_race, up_date, my_base, r_base, h_sec, h_who in active_list:
-        ev_col = {"1600m": "pr_1600", "800m": "pr_800", "400m": "pr_400", "200m": "pr_200", "100m": "pr_100", "3200m": "pr_3200", "5K XC": "pr_5k"}.get(ev_name, "pr_1600")
-        r_dn, r_pr, r_avg, _ = get_runner_stats(conn, r_un, ev_col)
-        _, my_pr, my_avg, _ = get_runner_stats(conn, my_user, ev_col)
-        who_label = my_dn if h_who == my_user else (r_dn if h_who == r_un else "Even match")
-
-        cur.execute(
-            "SELECT race_name, race_date, challenger_time_sec, rival_time_sec, winner_username, pct_margin, points_awarded "
-            "FROM challenge_results WHERE challenge_id = ? ORDER BY id DESC",
-            (cid,),
-        )
-        past_results = cur.fetchall()
-        my_pts = sum(r[6] for r in past_results if r[4] == my_user)
-        r_pts = sum(r[6] for r in past_results if r[4] == r_un)
-
-        with st.container(border=True):
-            top1, top2 = st.columns([4, 1])
-            with top1:
-                st.markdown(f"#### {my_dn} vs. **{r_dn}** ({ev_name})")
-                st.caption(
-                    f"**Next Race:** {up_race} ({up_date or 'TBD'})  •  "
-                    f"**Handicap:** {h_sec:.2f}s to **{who_label}**"
-                )
-            with top2:
-                if st.button("Remove", key=f"rr_rm_{cid}"):
-                    cur.execute("UPDATE rival_challenges SET status = 'removed' WHERE id = ?", (cid,))
-                    conn.commit()
-                    st.rerun()
-
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Season Points", f"{my_pts} - {r_pts}", f"{my_dn} vs {r_dn}")
-            m2.metric("Your PR / Avg", f"{fmt_sec(my_pr)}", f"Avg {fmt_sec(my_avg)}")
-            m3.metric(f"{r_dn} PR / Avg", f"{fmt_sec(r_pr)}", f"Avg {fmt_sec(r_avg)}")
-
-            # Log completed race result -> award 1 point per 1% beat after handicap
-            with st.expander("🏁 Log Race Result & Award Points"):
-                rc1, rc2 = st.columns(2)
-                with rc1:
-                    my_res = st.text_input(f"Your Time ({ev_name})", key=f"rr_myres_{cid}", placeholder="e.g. 4:30.50")
-                with rc2:
-                    r_res = st.text_input(f"{r_dn}'s Time ({ev_name})", key=f"rr_rres_{cid}", placeholder="e.g. 4:35.20")
-                if st.button("Calculate Handicap Winner & Points", key=f"rr_calc_{cid}"):
-                    t_me = parse_time_to_sec(my_res)
-                    t_r = parse_time_to_sec(r_res)
-                    if not (t_me and t_r):
-                        st.error("Enter valid times for both runners.")
-                    else:
-                        adj_me = t_me - h_sec if h_who == my_user else t_me
-                        adj_r = t_r - h_sec if h_who == r_un else t_r
-                        if adj_me < adj_r:
-                            winner = my_user
-                            pct = ((adj_r - adj_me) / adj_r) * 100.0
-                        elif adj_r < adj_me:
-                            winner = r_un
-                            pct = ((adj_me - adj_r) / adj_me) * 100.0
-                        else:
-                            winner = "tie"
-                            pct = 0.0
-                        pts = max(1, int(round(pct))) if winner != "tie" else 0
-                        cur.execute(
-                            """
-                            INSERT INTO challenge_results
-                            (challenge_id, race_name, race_date, challenger_time_sec, rival_time_sec,
-                             adjusted_challenger_sec, adjusted_rival_sec, winner_username, pct_margin, points_awarded, created_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (cid, up_race, up_date, t_me, t_r, adj_me, adj_r, winner, pct, pts,
-                             datetime.now().strftime("%Y-%m-%d %H:%M")),
-                        )
-                        conn.commit()
-                        win_dn = my_dn if winner == my_user else (r_dn if winner == r_un else "Tie")
-                        st.success(f"Winner: **{win_dn}** by **{pct:.1f}%** after handicap • **+{pts} pts**!")
+                with h2:
+                    if st.button("Remove", key=f"rm_rival_{opp_u}"):
+                        _remove_rival(conn, my_user, opp_u)
                         st.rerun()
 
-            if past_results:
-                st.markdown("**Previous Races**")
-                for rn, rd, tm, tr, wu, pm, pt in past_results:
-                    w_label = my_dn if wu == my_user else (r_dn if wu == r_un else "Tie")
-                    st.write(f"- **{rn}** ({rd or '?'}) • You: `{fmt_sec(tm)}` vs {r_dn}: `{fmt_sec(tr)}` • **{w_label}** (+{pt} pts, {pm:.1f}% margin)")
+                # Tug-of-war bar
+                st.progress(
+                    ratio,
+                    text=f"You: {me_p['wk_miles']:.1f} mi  |  {op['display_name']}: {op['wk_miles']:.1f} mi",
+                )
 
-def render_prelogin_rival_picker():
-    """Shows a 'Find Your Rival' card before login and saves choice in session_state."""
-    st.markdown("## ⚔️ Race a Rival")
+                # Mini-Battles Row
+                b1, b2, b3, b4 = st.columns(4)
+                b1.metric("Proj. Sunday Finish", f"{my_proj:.1f} vs {op_proj:.1f} mi")
+                b2.metric("Streak War", f"{me_p['streak']}d vs {op['streak']}d")
+                b3.metric("Days Run This Wk", f"{me_p['wk_consistency']} vs {op['wk_consistency']}")
+                b4.metric("Longest Run", f"{me_p['wk_longest']:.1f} vs {op['wk_longest']:.1f} mi")
 
-    pending = st.session_state.get("pending_rival")
-    if pending:
-        st.success(
-            f"**Rival ready to save:** {pending['name']} • "
-            f"{pending['event']} baseline: **{pending['pr']}** "
-            f"(Race: {pending['race'] or 'TBD'})"
+                if reasons:
+                    st.caption("Match factors: " + " • ".join(reasons))
+
+                # Action buttons: Nudge + 4-week history
+                a1, a2, a3 = st.columns([2, 2, 2])
+                with a1:
+                    if st.button("👋 Send Catch-Up Nudge", key=f"nudge1_{opp_u}"):
+                        _send_nudge(conn, my_user, opp_u, f"Coming for you this week! ({me_p['wk_miles']:.1f} mi logged)")
+                        st.toast(f"Sent nudge to {op['display_name']}!")
+                with a2:
+                    if diff < 0:
+                        need = abs(diff) + 0.1
+                        st.caption(f"🎯 Run **{need:.1f} mi** to take the lead today ({days_left}d left in week)")
+                    else:
+                        st.caption(f"🛡️ Hold pace — {days_left}d left this week")
+
+                with st.expander(f"📊 4-Week History vs {op['display_name']}", expanded=False):
+                    hist = _load_4wk_history(conn, my_user, opp_u)
+                    st.dataframe(hist, use_container_width=True, hide_index=True)
+    else:
+        st.info("You don't have any active rivals yet. Pick one of your **Closest Matches** below!")
+
+    st.divider()
+
+    # --- Smart Matchmaker Recommendations ---
+    st.markdown("### 🎯 Best Rival Matches For You")
+    st.caption("Ranked automatically by weekly mileage closeness, PR times, active streak, and team/class.")
+
+    if len(active_list) >= max_rivals:
+        st.warning(
+            f"You have reached the maximum of **{max_rivals} active challenges**. "
+            "Remove a rival above (or unlock Pro for 10) to add a new one."
         )
-        if st.button("Change Rival", key="rr_change_pending"):
-            st.session_state.pop("pending_rival", None)
-            st.rerun()
         return
 
-    with st.container(border=True):
-        c1, c2 = st.columns(2)
-        with c1:
-            my_anet_url = st.text_input(
-                "Your Athletic.net URL",
-                placeholder="https://www.athletic.net/athlete/12345678/",
-                key="rr_pre_my_url",
-            ).strip()
-        with c2:
-            anet_url = st.text_input(
-                "Rival's Athletic.net URL (optional — leave blank for our pick)",
-                placeholder="https://www.athletic.net/athlete/87654321/",
-                key="rr_pre_url",
-            ).strip()
+    f1, f2 = st.columns(2)
+    with f1:
+        only_same_team = st.checkbox("Same team only", value=False, key="match_same_team")
+    with f2:
+        search_q = st.text_input("Search by name or team", placeholder="Optional filter...", key="match_search").strip().lower()
 
-        if st.button("Log In / Sign Up to Save This Rival", type="primary", key="rr_pre_save"):
-            my_id, my_name = extract_athletic_net_athlete(my_anet_url) if my_anet_url else (None, None)
-            if not my_id:
-                st.error("Paste a valid Athletic.net profile URL for yourself.")
-            elif anet_url:
-                fetched_id, fetched_name = extract_athletic_net_athlete(anet_url)
-                if not fetched_id:
-                    st.error("Paste a valid Athletic.net URL for your rival, or leave it blank for our auto-match.")
-                else:
-                    r_name = fetched_name or f"Athlete {fetched_id}"
-                    st.session_state["pending_rival"] = {
-                        "username": f"anet_{fetched_id}",
-                        "name": r_name,
-                        "event": "1600m",
-                        "pr": "",
-                        "race": "Next Race",
-                        "anet_url": anet_url,
-                        "my_anet_url": my_anet_url,
-                        "my_anet_id": my_id,
-                        "my_name": my_name or f"Athlete {my_id}",
-                    }
-                    st.session_state["show_auth"] = True
-                    st.rerun()
-            else:
-                import matcher
-                with st.spinner("Finding a rival with our auto-match..."):
-                    found = matcher.search_athletic_net_one_call("", "1600m", "5:00.00", "M", limit=1)
-                if not found:
-                    err = getattr(matcher, "LAST_ERROR", "") or "No rival found — paste a rival URL instead."
-                    st.error(f"Auto-match failed: {err}")
-                else:
-                    pick = found[0]
-                    st.session_state["pending_rival"] = {
-                        "username": pick.get("username") or f"ai_rival_{my_id}",
-                        "name": pick.get("display_name") or "Auto-Matched Rival",
-                        "event": pick.get("event") or "1600m",
-                        "pr": pick.get("pr_display") or "",
-                        "race": "Next Race",
-                        "anet_url": "",
-                        "my_anet_url": my_anet_url,
-                        "my_anet_id": my_id,
-                        "my_name": my_name or f"Athlete {my_id}",
-                    }
-                    st.session_state["show_auth"] = True
-                    st.rerun()
+    candidates = []
+    for u, op in profiles.items():
+        if u == my_user or u in active_list:
+            continue
+        if only_same_team and (not me_p["team"] or me_p["team"].lower() != op["team"].lower()):
+            continue
+        if search_q and search_q not in op["display_name"].lower() and search_q not in op["team"].lower():
+            continue
+        score, reasons = compute_match_score(me_p, op)
+        candidates.append((score, op, reasons))
 
+    candidates.sort(key=lambda x: (-x[0], abs(me_p["wk_miles"] - x[1]["wk_miles"])))
 
-def save_pending_rival_if_any(conn, me: dict):
-    """Automatically saves st.session_state['pending_rival'] once the user logs in or signs up."""
-    pending = st.session_state.get("pending_rival")
-    if not pending or not me:
+    if not candidates:
+        st.info("No matching runners found with those filters.")
         return
-    ensure_challenge_tables(conn)
-    cur = conn.cursor()
-    my_user = me.get("username", "")
-    my_dn = me.get("display_name") or my_user
-    ev_label = pending["event"]
-    ev_col = {
-        "1600m": "pr_1600", "800m": "pr_800", "400m": "pr_400",
-        "200m": "pr_200", "100m": "pr_100", "3200m": "pr_3200", "5K XC": "pr_5k",
-    }.get(ev_label, "pr_1600")
 
-    r_un = pending["username"]
-    r_dn = pending["name"]
-    r_sec = parse_time_to_sec(pending["pr"]) or 0.0
-    r_url = pending.get("anet_url", "")
-
-    # Auto-create lightweight rival record if not already in users
-    cur.execute("SELECT 1 FROM users WHERE username = ?", (r_un,))
-    if not cur.fetchone():
-        try:
-            cur.execute(
-                f"INSERT INTO users (username, display_name, password_hash, {ev_col}, athletic_net_url) VALUES (?, ?, '', ?, ?)",
-                (r_un, r_dn, fmt_sec(r_sec), r_url),
-            )
-        except Exception:
-            pass
-
-    _, _, my_avg, _ = get_runner_stats(conn, my_user, ev_col)
-    base_me = my_avg or r_sec
-    h_sec, h_who, _ = compute_handicap(my_user, base_me, r_un, r_sec)
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-
-    cur.execute(
-        """
-        INSERT INTO rival_challenges
-        (challenger_username, rival_username, event_name, upcoming_race, upcoming_race_date,
-         challenger_baseline_sec, rival_baseline_sec, handicap_sec, handicap_beneficiary, status, created_at)
-        VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, 'active', ?)
-        """,
-        (my_user, r_un, ev_label, pending["race"], base_me, r_sec, h_sec, h_who, now_str),
-    )
-    who_label = my_dn if h_who == my_user else (r_dn if h_who == r_un else "Even match")
-    cur.execute(
-        """
-        INSERT INTO rival_notifications
-        (recipient_username, sender_username, sender_display_name, message, handicap_summary, is_read, created_at)
-        VALUES (?, ?, ?, ?, ?, 0, ?)
-        """,
-        (r_un, my_user, my_dn, f"{ev_label} at {pending['race']}", f"{h_sec:.2f}s head start to {who_label}", now_str),
-    )
-    conn.commit()
-    st.session_state.pop("pending_rival", None)
-    st.success(f"Saved **{r_dn}** as your rival!")
-def compute_mileage_handicap(
-    my_user: str,
-    my_baseline_mi: float,
-    rival_user: str,
-    rival_baseline_mi: float,
-    my_week_mi: float = 0.0,
-    rival_week_mi: float = 0.0,
-    cap_pct: float = 110.0,
-):
-    """Compare weekly mileage fairly using each runner's baseline (capped to prevent overtraining)."""
-    if my_baseline_mi <= 0 or rival_baseline_mi <= 0:
-        return {
-            "handicap_mi": 0.0,
-            "who": "even",
-            "my_score": 0.0,
-            "rival_score": 0.0,
-            "summary": "Log at least 1 week of mileage for both runners to set a handicap.",
-        }
-
-    # Mileage head start for the lower-volume runner
-    handicap_mi = round(abs(my_baseline_mi - rival_baseline_mi), 2)
-    if my_baseline_mi < rival_baseline_mi:
-        who = my_user
-    elif rival_baseline_mi < my_baseline_mi:
-        who = rival_user
-    else:
-        who = "even"
-
-    # Fair % of baseline score (capped at 110% so extra spikes don't earn bonus points)
-    my_score = round(min((my_week_mi / my_baseline_mi) * 100.0, cap_pct), 1)
-    rival_score = round(min((rival_week_mi / rival_baseline_mi) * 100.0, cap_pct), 1)
-
-    if who == "even":
-        summary = f"Even baselines ({my_baseline_mi:.1f} mi/wk) • Score capped at {cap_pct:.0f}% of baseline."
-    else:
-        summary = (
-            f"{handicap_mi:.1f} mi/wk handicap to **{who}** "
-            f"(scored as % of baseline, capped at {cap_pct:.0f}% to reward healthy training)."
-        )
-
-    return {
-        "handicap_mi": handicap_mi,
-        "who": who,
-        "my_score": my_score,
-        "rival_score": rival_score,
-        "summary": summary,
-    }
+    for score, op, reasons in candidates[:12]:
+        pro_tag = " ⚡ PRO" if op["is_pro"] else ""
+        with st.container(border=True):
+            c1, c2 = st.columns([4, 1])
+            with c1:
+                st.markdown(
+                    f"**{op['display_name']}{pro_tag}** · `{score}% Match`  \n"
+                    f"Team: `{op['team'] or 'Independent'}` • Avg: `{op['avg_wk_miles']:.1f} mi/wk` • "
+                    f"Streak: `{op['streak']}d` • 1600m: `{_fmt_sec(op['pr_1600'])}`"
+                )
+                if reasons:
+                    st.caption(" • ".join(reasons))
+            with c2:
+                if st.button("Challenge ⚔️", key=f"add_rival_{op['username']}", type="primary"):
+                    _add_rival(conn, my_user, op["username"])
+                    st.rerun()
