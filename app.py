@@ -547,6 +547,24 @@ with tab_feed:
     runs = cur.fetchall()
     if not runs:
         st.info("No runs yet—log your first run above!")
+    _run_ids = [r[0] for r in runs]
+    _kudos_map = {}
+    _cmts_map = {}
+    if _run_ids:
+        _rph = ",".join("?" for _ in _run_ids)
+        for _krid, _kem, _kcnt in cur.execute(
+            f"SELECT run_id, emoji, COUNT(*) FROM kudos WHERE run_id IN ({_rph}) GROUP BY run_id, emoji",
+            _run_ids,
+        ).fetchall():
+            _kudos_map[(_krid, _kem)] = _kcnt
+        for _crid, _cu, _cb in cur.execute(
+            f"SELECT run_id, username, body FROM run_comments WHERE run_id IN ({_rph}) ORDER BY id ASC",
+            _run_ids,
+        ).fetchall():
+            _cmts_map.setdefault(_crid, [])
+            if len(_cmts_map[_crid]) < 5:
+                _cmts_map[_crid].append((_cu, _cb))
+
     for rid, uname, title, dist, dur, rtype, shoe, notes, rdate, uteam, photo_b64 in runs:
         pace_sec = (dur * 60.0) / dist if dist > 0 else 0
         pace_str = f"{int(pace_sec // 60)}:{int(pace_sec % 60):02d}/mi"
@@ -565,8 +583,7 @@ with tab_feed:
                 pass
         r_cols = st.columns([1, 1, 1, 1, 4])
         for idx, em in enumerate(["🔥", "⚡", "👏", "💪"]):
-            cur.execute("SELECT COUNT(*) FROM kudos WHERE run_id = ? AND emoji = ?", (rid, em))
-            cnt = cur.fetchone()[0]
+            cnt = _kudos_map.get((rid, em), 0)
             if r_cols[idx].button(f"{em} {cnt}", key=f"k_{rid}_{em}"):
                 try:
                     cur.execute("INSERT INTO kudos (run_id, username, emoji) VALUES (?, ?, ?)", (rid, me["username"], em))
@@ -590,8 +607,7 @@ with tab_feed:
                         db.safe_sync(conn, is_turso)
                         st.rerun()
 
-        cur.execute("SELECT username, body FROM run_comments WHERE run_id = ? ORDER BY id ASC LIMIT 5", (rid,))
-        cmts = cur.fetchall()
+        cmts = _cmts_map.get(rid, [])
         with st.expander(f"💬 Comments ({len(cmts)})"):
             for cu, cb in cmts:
                 st.markdown(f"**{cu}:** {cb}")
