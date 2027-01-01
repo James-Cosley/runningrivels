@@ -475,6 +475,7 @@ with tab_feed:
     _days_left = 6 - _today.weekday()
     _wk_mi_live = 0.0
     _streak_wks = 0
+    _off_used_by_week = {}
     try:
         cur.execute(
             "SELECT COALESCE(SUM(distance), 0) FROM runs WHERE username = ? AND run_date >= ?",
