@@ -483,18 +483,32 @@ with tab_feed:
         _r = cur.fetchone()
         _wk_mi_live = float(_r[0] or 0.0) if _r else 0.0
 
-        for _w_back in range(0, 12):
-            _ws = _week_start - _udt.timedelta(days=7 * _w_back)
-            _we = _ws + _udt.timedelta(days=6)
-            cur.execute(
-                "SELECT COUNT(*) FROM runs WHERE username = ? AND run_date >= ? AND run_date <= ?",
-                (me["username"], _ws.isoformat(), _we.isoformat()),
-            )
-            _cnt = int((cur.fetchone() or [0])[0] or 0)
-            if _cnt >= 3:
-                _streak_wks += 1
-            elif _w_back > 0:
+        # Daily streak with 1 allowed off day per calendar week (Mon-Sun)
+        _since_streak = (_today - _udt.timedelta(days=365)).isoformat()
+        cur.execute(
+            "SELECT DISTINCT run_date FROM runs WHERE username = ? AND run_date >= ?",
+            (me["username"], _since_streak),
+        )
+        _run_dates = {str(row[0])[:10] for row in cur.fetchall() if row and row[0]}
+
+        _off_used_by_week = {}
+        _streak_days = 0
+        for _d_back in range(0, 365):
+            _d = _today - _udt.timedelta(days=_d_back)
+            _d_str = _d.isoformat()
+            _wk_key = _d.isocalendar()[:2]  # (year, iso_week)
+            if _d_str in _run_dates:
+                _streak_days += 1
+            elif _d_back == 0:
+                # Today isn't over yet — don't burn the off day or break the streak yet
+                continue
+            else:
+                _used = _off_used_by_week.get(_wk_key, 0)
+                if _used < 1:
+                    _off_used_by_week[_wk_key] = _used + 1
+                    continue
                 break
+        _streak_wks = _streak_days
     except Exception:
         pass
 
@@ -523,7 +537,9 @@ with tab_feed:
             st.progress(_pct)
             st.caption(f"{_days_left} day(s) left in the week")
         with _s2:
-            st.metric("Consistency Streak", f"{_streak_wks} wk{'s' if _streak_wks != 1 else ''}")
+            _wk_off_used = _off_used_by_week.get(_today.isocalendar()[:2], 0)
+            _off_left = max(0, 1 - _wk_off_used)
+            st.metric("Daily Streak", f"{_streak_wks} day{'s' if _streak_wks != 1 else ''}", f"{_off_left} off day left this wk")
         with _s3:
             if _saved_race_name:
                 _cd_label = _saved_race_name
