@@ -9,12 +9,12 @@ import math
 import streamlit as st
 try:
     import rival_extras
+except Exception:
+    rival_extras = None
 try:
     import rival_arcade
 except Exception:
     rival_arcade = None
-except Exception:
-    rival_extras = None
 
 try:
     from pro_plan import get_max_rivals
