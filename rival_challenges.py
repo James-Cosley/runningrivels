@@ -266,35 +266,27 @@ def render_rival_challenges(conn, me: dict):
                     rival_un = cand_map[pick_dn]
                     r_dn, r_pr, r_avg, _ = get_runner_stats(conn, rival_un, event_col)
                 elif mode == "Paste Profile URL":
-                    rival_anet_url = st.text_input(
-                        "Official Athlete Profile URL",
-                        placeholder="https://example.com/athlete/12345678/",
+                    my_anet_url = st.text_input(
+                        "Your Athletic.net URL",
+                        value=me.get("athletic_url", ""),
+                        placeholder="https://www.athletic.net/athlete/12345678/",
+                        key="rr_in_my_url",
                     ).strip()
-                    fetched_id, fetched_name = (None, None)
-                    if rival_anet_url:
+                    rival_anet_url = st.text_input(
+                        "Rival's Athletic.net URL",
+                        placeholder="https://www.athletic.net/athlete/87654321/",
+                        key="rr_in_rival_url",
+                    ).strip()
+                    if my_anet_url and rival_anet_url:
+                        my_id, my_fetched_name = extract_athletic_net_athlete(my_anet_url)
                         fetched_id, fetched_name = extract_athletic_net_athlete(rival_anet_url)
-                        if not fetched_id:
-                            st.warning("Paste a full athlete profile link containing `/athlete/<id>`.")
-                    custom_name = st.text_input(
-                        "Rival's Name (auto-filled when available)",
-                        value=fetched_name or "",
-                        placeholder="e.g., Jordan Smith",
-                    )
-                    custom_pr = st.text_input(
-                        f"Rival's {event_label} PR (or Avg Time)",
-                        placeholder="e.g., 4:38.00",
-                    )
-                    if custom_name.strip() and fetched_id:
-                        r_dn = custom_name.strip()
-                        rival_un = f"anet_{fetched_id}"
-                        r_pr = parse_time_to_sec(custom_pr)
-                        r_avg = r_pr
-                    elif custom_name.strip():
-                        r_dn = custom_name.strip()
-                        slug = "".join(ch.lower() for ch in r_dn if ch.isalnum() or ch == "_").strip("_") or "rival"
-                        rival_un = f"rival_{slug}"
-                        r_pr = parse_time_to_sec(custom_pr)
-                        r_avg = r_pr
+                        if not my_id or not fetched_id:
+                            st.warning("Paste valid Athletic.net profile URLs containing `/athlete/<id>`.")
+                        else:
+                            r_dn = fetched_name or f"Athlete {fetched_id}"
+                            rival_un = f"anet_{fetched_id}"
+                            r_pr = 0.0
+                            r_avg = 0.0
                 else:
                     if mode == "Existing Athlete" and not cand_map:
                         st.caption("No other accounts yet?type anyone's name below.")
@@ -308,8 +300,8 @@ def render_rival_challenges(conn, me: dict):
                         r_avg = r_pr
 
             with c2:
-                upcoming_race = st.text_input("Upcoming Race Name", placeholder="e.g., League Meet #2")
-                upcoming_date = st.text_input("Race Date", placeholder="e.g., 2027-03-14")
+                upcoming_race = "Next Race"
+                upcoming_date = ""
 
             _, my_pr, my_avg, _ = get_runner_stats(conn, my_user, event_col)
 
