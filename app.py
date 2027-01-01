@@ -453,6 +453,61 @@ tab_feed, tab_rivals, tab_rank, tab_team, tab_profile = st.tabs([
 
 # ==================== TAB 1: FEED ====================
 with tab_feed:
+    # Upcoming local races & suggested picks
+    @st.cache_data(ttl=21600, show_spinner=False)
+    def _cached_upcoming_races(city_q: str, ev_q: str):
+        import matcher
+        return matcher.search_upcoming_races(city_q, ev_q, limit=6)
+
+    with st.expander("📅 Upcoming Races Near You", expanded=False):
+        default_city = (me.get("city") or "").strip()
+        rc_c1, rc_c2 = st.columns([3, 1])
+        with rc_c1:
+            race_city = st.text_input(
+                "Your City / Area",
+                value=default_city,
+                placeholder="e.g., San Diego, CA",
+                key="rr_local_race_city",
+            ).strip()
+        with rc_c2:
+            race_ev = st.selectbox(
+                "Focus",
+                ["1600m", "800m", "3200m", "5K XC", "5K Road", "10K"],
+                key="rr_local_race_ev",
+            )
+        if race_city:
+            with st.spinner(f"Checking upcoming races near {race_city}..."):
+                local_races = _cached_upcoming_races(race_city, race_ev)
+            if not local_races:
+                st.caption("No upcoming races found right now. Try a larger nearby city.")
+            else:
+                suggested = [r for r in local_races if r.get("suggested")]
+                others = [r for r in local_races if not r.get("suggested")]
+                if suggested:
+                    st.markdown("**Suggested for You**")
+                    for idx, r in enumerate(suggested):
+                        c_info, c_btn = st.columns([4, 1])
+                        with c_info:
+                            st.markdown(
+                                f"⭐ **{r.get('name', 'Race')}** — {r.get('date', 'TBD')} • "
+                                f"{r.get('distance', '')} • {r.get('location', race_city)}"
+                            )
+                            if r.get("reason"):
+                                st.caption(r["reason"])
+                        with c_btn:
+                            if st.button("Set Next Race", key=f"rr_set_race_{idx}"):
+                                st.session_state["next_race_pick"] = r.get("name", "")
+                                st.success(f"Saved: {r.get('name', '')}")
+                if others:
+                    st.markdown("**More Upcoming Nearby**")
+                    for r in others:
+                        st.markdown(
+                            f"- **{r.get('name', 'Race')}** — {r.get('date', 'TBD')} • "
+                            f"{r.get('distance', '')} • {r.get('location', race_city)}"
+                        )
+        else:
+            st.caption("Enter your city above to see upcoming races and our picks for you.")
+
     my_wk = db.get_weekly_mileage(cur, me["username"])
     goal_mi = float(me.get("weekly_goal_mi") or 25.0)
     cur.execute("SELECT run_date FROM runs WHERE username = ?", (me["username"],))

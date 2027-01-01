@@ -208,3 +208,41 @@ def persist_external_rival(conn, is_turso, cur, rival: dict, hash_pw_fn, sync_fn
             ),
         )
     sync_fn(conn, is_turso)
+
+
+def search_upcoming_races(city: str, event_name: str = "5K", limit: int = 6) -> list[dict]:
+    """Finds upcoming local races and marks 2-3 as suggested based on event_name."""
+    global LAST_ERROR
+    LAST_ERROR = ""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        LAST_ERROR = "GEMINI_API_KEY is not set in Render Environment Variables."
+        return []
+    city_clean = (city or "").strip()
+    if not city_clean:
+        return []
+
+    prompt = (
+        f"List up to {limit} upcoming running, track, cross country, or road races "
+        f"near {city_clean}. Mark 2 or 3 of the best fits for a {event_name} runner "
+        f"with suggested=true. Return ONLY a JSON array of objects with keys: "
+        f"name, date, location, distance, suggested (boolean), reason (short 1-line note)."
+    )
+    try:
+        import urllib.request, json
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"gemini-2.0-flash:generateContent?key={api_key}"
+        )
+        body = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=body, headers={"Content-Type": "application/json"}, method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+        items = _extract_json_array(text)
+        return items if isinstance(items, list) else []
+    except Exception as e:
+        LAST_ERROR = str(e)
+        return []
