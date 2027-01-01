@@ -4,11 +4,11 @@ import pandas as pd
 import streamlit as st
 
 import db
-import strava_an_pack
-import anet_100_pack
+# [cleaned] import strava_an_pack
+# [cleaned] import anet_100_pack
 import strava_anet_pro
-import strava_anet_50
-import account_manager
+# [cleaned] import strava_anet_50
+# [cleaned] import account_manager
 import rival_challenges
 from rival_challenges import compute_mileage_handicap
 import extras
@@ -48,7 +48,7 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-strava_an_pack.inject_strava_an_polish()
+# [cleaned] strava_an_pack.inject_strava_an_polish()
 
 
 st.markdown("""
@@ -528,25 +528,6 @@ with tab_feed:
     except Exception:
         pass
 
-    # Compact top scoreboard card
-    with st.container(border=True):
-        _s2, _s3 = st.columns(2)
-        with _s2:
-            _wk_off_used = _off_used_by_week.get(_today.isocalendar()[:2], 0)
-            _off_left = max(0, 1 - _wk_off_used)
-            st.metric("Daily Streak", f"{_streak_wks} day{'s' if _streak_wks != 1 else ''}", f"{_off_left} off day left this wk")
-        with _s3:
-            if _saved_race_name:
-                _cd_label = _saved_race_name
-                if _saved_race_date:
-                    try:
-                        _d_left = (_udt.date.fromisoformat(_saved_race_date) - _today).days
-                        _cd_label = f"{max(0, _d_left)}d"
-                    except Exception:
-                        _cd_label = "Set"
-                st.metric("Next Race", _cd_label, _saved_race_name[:22])
-            else:
-                st.metric("Next Race", "Not set")
 
     # 4. One-tap ?crew= invite link & shareable group-chat text
     with st.expander("🔗 Invite Teammates & Share Challenge", expanded=False):
@@ -1430,18 +1411,18 @@ with tab_profile:
             st.error(f"CSV import error: {e}")
 
 
-anet_100_pack.render_anet_100_pack(conn, me)
+# [cleaned] anet_100_pack.render_anet_100_pack(conn, me)
 
 
 strava_anet_pro.render_strava_anet_pro(conn, me)
 
 
-strava_anet_50.render_sa50_pack(conn, me)
+# [cleaned] strava_anet_50.render_sa50_pack(conn, me)
 
 
-account_manager.render_edit_profile(conn, me)
+# [cleaned] account_manager.render_edit_profile(conn, me)
 
-strava_an_pack.render_footer()
+# [cleaned] strava_an_pack.render_footer()
 
 
 # --- Athletic Feed & Stats Theme ---
