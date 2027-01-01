@@ -453,6 +453,8 @@ tab_feed, tab_rivals, tab_rank, tab_team, tab_profile = st.tabs([
 
 # ==================== TAB 1: FEED ====================
 with tab_feed:
+    from pace_lab import render_pace_lab
+    render_pace_lab()
     # Upcoming local races & suggested picks
     @st.cache_data(ttl=21600, show_spinner=False)
     def _cached_upcoming_races(city_q: str, ev_q: str):
