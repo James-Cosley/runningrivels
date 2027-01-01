@@ -530,13 +530,7 @@ with tab_feed:
 
     # Compact top scoreboard card
     with st.container(border=True):
-        _s1, _s2, _s3 = st.columns([2, 1, 1])
-        with _s1:
-            _goal_mi = max(10.0, float(me.get("avg_weekly_miles") or 20.0))
-            _pct = min(1.0, _wk_mi_live / _goal_mi) if _goal_mi > 0 else 0.0
-            st.markdown(f"**This Week:** `{_wk_mi_live:.1f}` / `{_goal_mi:.0f} mi`")
-            st.progress(_pct)
-            st.caption(f"{_days_left} day(s) left in the week")
+        _s2, _s3 = st.columns(2)
         with _s2:
             _wk_off_used = _off_used_by_week.get(_today.isocalendar()[:2], 0)
             _off_left = max(0, 1 - _wk_off_used)
