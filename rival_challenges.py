@@ -273,7 +273,7 @@ def render_rival_challenges(conn, me: dict):
                         key="rr_in_my_url",
                     ).strip()
                     rival_anet_url = st.text_input(
-                        "Rival's Athletic.net URL (optional — leave blank for AI pick)",
+                        "Rival's Athletic.net URL (optional — leave blank for our pick)",
                         placeholder="https://www.athletic.net/athlete/87654321/",
                         key="rr_in_rival_url",
                     ).strip()
@@ -284,7 +284,7 @@ def render_rival_challenges(conn, me: dict):
                         elif rival_anet_url:
                             fetched_id, fetched_name = extract_athletic_net_athlete(rival_anet_url)
                             if not fetched_id:
-                                st.warning("Paste a valid Athletic.net URL for your rival, or leave it blank for an AI match.")
+                                st.warning("Paste a valid Athletic.net URL for your rival, or leave it blank for our auto-match.")
                             else:
                                 r_dn = fetched_name or f"Athlete {fetched_id}"
                                 rival_un = f"anet_{fetched_id}"
@@ -294,20 +294,20 @@ def render_rival_challenges(conn, me: dict):
                             import matcher
                             _ev = event_label if "event_label" in locals() else "1600m"
                             _pr = me.get(event_col, "") if "event_col" in locals() else "5:00.00"
-                            with st.spinner("Finding a rival with AI..."):
+                            with st.spinner("Finding a rival with our auto-match..."):
                                 found = matcher.search_athletic_net_one_call(
                                     me.get("city", ""), _ev, _pr or "5:00.00", me.get("gender", "M"), limit=1
                                 )
                             if found:
                                 pick = found[0]
-                                r_dn = pick.get("display_name") or "AI Matched Rival"
+                                r_dn = pick.get("display_name") or "Auto-Matched Rival"
                                 rival_un = pick.get("username") or f"ai_rival_{my_id}"
                                 r_pr = parse_time_to_sec(pick.get("pr_display", ""))
                                 r_avg = r_pr
-                                st.info(f"AI picked: **{r_dn}** ({pick.get('event', _ev)}: {pick.get('pr_display', 'N/A')})")
+                                st.info(f"Our pick: **{r_dn}** ({pick.get('event', _ev)}: {pick.get('pr_display', 'N/A')})")
                             else:
                                 err = getattr(matcher, "LAST_ERROR", "") or "No rival found — paste a rival URL instead."
-                                st.error(f"AI match failed: {err}")
+                                st.error(f"Auto-match failed: {err}")
                 else:
                     if mode == "Existing Athlete" and not cand_map:
                         st.caption("No other accounts yet?type anyone's name below.")
@@ -494,7 +494,7 @@ def render_prelogin_rival_picker():
             ).strip()
         with c2:
             anet_url = st.text_input(
-                "Rival's Athletic.net URL (optional — leave blank for AI pick)",
+                "Rival's Athletic.net URL (optional — leave blank for our pick)",
                 placeholder="https://www.athletic.net/athlete/87654321/",
                 key="rr_pre_url",
             ).strip()
@@ -506,7 +506,7 @@ def render_prelogin_rival_picker():
             elif anet_url:
                 fetched_id, fetched_name = extract_athletic_net_athlete(anet_url)
                 if not fetched_id:
-                    st.error("Paste a valid Athletic.net URL for your rival, or leave it blank for an AI match.")
+                    st.error("Paste a valid Athletic.net URL for your rival, or leave it blank for our auto-match.")
                 else:
                     r_name = fetched_name or f"Athlete {fetched_id}"
                     st.session_state["pending_rival"] = {
@@ -524,16 +524,16 @@ def render_prelogin_rival_picker():
                     st.rerun()
             else:
                 import matcher
-                with st.spinner("Finding a rival with AI..."):
+                with st.spinner("Finding a rival with our auto-match..."):
                     found = matcher.search_athletic_net_one_call("", "1600m", "5:00.00", "M", limit=1)
                 if not found:
                     err = getattr(matcher, "LAST_ERROR", "") or "No rival found — paste a rival URL instead."
-                    st.error(f"AI match failed: {err}")
+                    st.error(f"Auto-match failed: {err}")
                 else:
                     pick = found[0]
                     st.session_state["pending_rival"] = {
                         "username": pick.get("username") or f"ai_rival_{my_id}",
-                        "name": pick.get("display_name") or "AI Matched Rival",
+                        "name": pick.get("display_name") or "Auto-Matched Rival",
                         "event": pick.get("event") or "1600m",
                         "pr": pick.get("pr_display") or "",
                         "race": "Next Race",
