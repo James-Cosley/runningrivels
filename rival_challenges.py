@@ -473,31 +473,56 @@ def render_prelogin_rival_picker():
             ).strip()
         with c2:
             anet_url = st.text_input(
-                "Rival's Athletic.net URL",
+                "Rival's Athletic.net URL (optional — leave blank for AI pick)",
                 placeholder="https://www.athletic.net/athlete/87654321/",
                 key="rr_pre_url",
             ).strip()
 
         if st.button("Log In / Sign Up to Save This Rival", type="primary", key="rr_pre_save"):
             my_id, my_name = extract_athletic_net_athlete(my_anet_url) if my_anet_url else (None, None)
-            fetched_id, fetched_name = extract_athletic_net_athlete(anet_url) if anet_url else (None, None)
-            if not my_id or not fetched_id:
-                st.error("Paste valid Athletic.net profile URLs for both you and your rival.")
+            if not my_id:
+                st.error("Paste a valid Athletic.net profile URL for yourself.")
+            elif anet_url:
+                fetched_id, fetched_name = extract_athletic_net_athlete(anet_url)
+                if not fetched_id:
+                    st.error("Paste a valid Athletic.net URL for your rival, or leave it blank for an AI match.")
+                else:
+                    r_name = fetched_name or f"Athlete {fetched_id}"
+                    st.session_state["pending_rival"] = {
+                        "username": f"anet_{fetched_id}",
+                        "name": r_name,
+                        "event": "1600m",
+                        "pr": "",
+                        "race": "Next Race",
+                        "anet_url": anet_url,
+                        "my_anet_url": my_anet_url,
+                        "my_anet_id": my_id,
+                        "my_name": my_name or f"Athlete {my_id}",
+                    }
+                    st.session_state["show_auth"] = True
+                    st.rerun()
             else:
-                r_name = fetched_name or f"Athlete {fetched_id}"
-                st.session_state["pending_rival"] = {
-                    "username": f"anet_{fetched_id}",
-                    "name": r_name,
-                    "event": "1600m",
-                    "pr": "",
-                    "race": "Next Race",
-                    "anet_url": anet_url,
-                    "my_anet_url": my_anet_url,
-                    "my_anet_id": my_id,
-                    "my_name": my_name or f"Athlete {my_id}",
-                }
-                st.session_state["show_auth"] = True
-                st.rerun()
+                import matcher
+                with st.spinner("Finding a rival with AI..."):
+                    found = matcher.search_athletic_net_one_call("", "1600m", "5:00.00", "M", limit=1)
+                if not found:
+                    err = getattr(matcher, "LAST_ERROR", "") or "No rival found — paste a rival URL instead."
+                    st.error(f"AI match failed: {err}")
+                else:
+                    pick = found[0]
+                    st.session_state["pending_rival"] = {
+                        "username": pick.get("username") or f"ai_rival_{my_id}",
+                        "name": pick.get("display_name") or "AI Matched Rival",
+                        "event": pick.get("event") or "1600m",
+                        "pr": pick.get("pr_display") or "",
+                        "race": "Next Race",
+                        "anet_url": "",
+                        "my_anet_url": my_anet_url,
+                        "my_anet_id": my_id,
+                        "my_name": my_name or f"Athlete {my_id}",
+                    }
+                    st.session_state["show_auth"] = True
+                    st.rerun()
 
 
 def save_pending_rival_if_any(conn, me: dict):
