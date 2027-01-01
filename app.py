@@ -779,6 +779,13 @@ with tab_feed:
             if len(_cmts_map[_crid]) < 5:
                 _cmts_map[_crid].append((_cu, _cb))
 
+    try:
+        import pro_plan
+        _banner_user = me["username"] if isinstance(me, dict) else (st.session_state.get("username") or "")
+        if _banner_user:
+            pro_plan.render_admin_payment_banner(conn, _banner_user)
+    except Exception:
+        pass
     _pro_set = set()
     try:
         cur.execute("SELECT username FROM users WHERE COALESCE(is_pro, 0) = 1")
