@@ -457,8 +457,7 @@ def render_rival_challenges(conn, me: dict):
 
 def render_prelogin_rival_picker():
     """Shows a 'Find Your Rival' card before login and saves choice in session_state."""
-    st.markdown("## ⚔️ Find Your Rival First")
-    st.caption("Pick who you want to race, then log in or sign up to save them and unlock your handicap.")
+    st.markdown("## ⚔️ Race a Rival")
 
     pending = st.session_state.get("pending_rival")
     if pending:

@@ -322,37 +322,6 @@ def auth_screen():
         if crew_prefill:
             st.success(f"You were invited to join **{crew_prefill}**! Create your account below.")
 
-        # Lightweight public overview before login
-        st.markdown("### How Running Rivals Works")
-        f1, f2, f3 = st.columns(3)
-        with f1:
-            st.markdown("**🎯 Fair PR Matchmaking**\nRace athletes matched to your actual baseline—from 100m up to 5K and distance.")
-        with f2:
-            st.markdown("**⚖️ Dynamic Handicaps**\nEvery matchup calculates a fair head start so consistency beats raw speed.")
-        with f3:
-            st.markdown("**📈 Smart Volume Battles**\nTrack weekly mileage and streaks with built-in pacing reminders to stay healthy.")
-
-        # Sample pre-login live preview card
-        st.markdown("#### 👀 Live Matchup Preview")
-        with st.container(border=True):
-            pv1, pv2, pv3 = st.columns([2, 1, 2])
-            with pv1:
-                st.markdown("**Alex R.**\n5K PR: `19:45` • 4-wk avg: `28.0 mi/wk`")
-                st.progress(0.96, text="Weekly Score: 96% of baseline (27.0 mi)")
-            with pv2:
-                st.markdown("<div style='text-align:center;font-weight:800;font-size:1.1rem;padding-top:12px;'>⚔️ VS</div>", unsafe_allow_html=True)
-            with pv3:
-                st.markdown("**Jordan K.**\n5K PR: `21:10` • 4-wk avg: `18.0 mi/wk`")
-                st.progress(1.0, text="Weekly Score: 100% of baseline (18.0 mi)")
-            st.caption("⚖️ **Fair Play Handicap:** Jordan leads 100% to 96% by hitting baseline consistently — scores cap at **110%** to reward steady, healthy training.")
-
-        with st.expander("FAQ • Pricing • Getting Started"):
-            st.markdown(
-                "- **Is it free?** Yes—create an account and start up to 5 simultaneous rival challenges for free.\n"
-                "- **Do I need an app?** No. Running Rivals works right in your phone or desktop browser.\n"
-                "- **Stay healthy:** Weekly battles reward steady consistency—always listen to your body and avoid sudden mileage spikes."
-            )
-
         t_login, t_signup = st.tabs(["Sign In", "Create One"])
 
         with t_login:
@@ -407,7 +376,7 @@ def auth_screen():
             """
             <div class="rr-auth-footer">
               Copyright © 2026 Running Rivals<br>
-              Terms of Use &nbsp;?&nbsp; Privacy Policy &nbsp;?&nbsp; Security
+              Terms of Use &nbsp;•&nbsp; Privacy Policy &nbsp;•&nbsp; Security
             </div>
             """,
             unsafe_allow_html=True,
