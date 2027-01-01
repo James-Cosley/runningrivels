@@ -453,6 +453,105 @@ tab_feed, tab_rivals, tab_rank, tab_team, tab_profile = st.tabs([
 
 # ==================== TAB 1: FEED ====================
 with tab_feed:
+    # --- rr_dashboard_upgrades_v1 ---
+    import datetime as _udt
+    import urllib.parse as _uup
+
+    # 1. Ensure next_race table exists (safe for SQLite & Turso)
+    try:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS user_next_race (
+                username TEXT PRIMARY KEY,
+                race_name TEXT,
+                race_date TEXT
+            )
+        """)
+    except Exception:
+        pass
+
+    # 2. Load 7-day mileage, days left in week, and consecutive streak
+    _today = _udt.date.today()
+    _week_start = _today - _udt.timedelta(days=_today.weekday())
+    _days_left = 6 - _today.weekday()
+    _wk_mi_live = 0.0
+    _streak_wks = 0
+    try:
+        cur.execute(
+            "SELECT COALESCE(SUM(distance), 0) FROM runs WHERE username = ? AND run_date >= ?",
+            (me["username"], _week_start.isoformat()),
+        )
+        _r = cur.fetchone()
+        _wk_mi_live = float(_r[0] or 0.0) if _r else 0.0
+
+        for _w_back in range(0, 12):
+            _ws = _week_start - _udt.timedelta(days=7 * _w_back)
+            _we = _ws + _udt.timedelta(days=6)
+            cur.execute(
+                "SELECT COUNT(*) FROM runs WHERE username = ? AND run_date >= ? AND run_date <= ?",
+                (me["username"], _ws.isoformat(), _we.isoformat()),
+            )
+            _cnt = int((cur.fetchone() or [0])[0] or 0)
+            if _cnt >= 3:
+                _streak_wks += 1
+            elif _w_back > 0:
+                break
+    except Exception:
+        pass
+
+    # 3. Load saved Next Race countdown
+    _saved_race_name = st.session_state.get("next_race_pick", "")
+    _saved_race_date = ""
+    try:
+        cur.execute(
+            "SELECT race_name, race_date FROM user_next_race WHERE username = ?",
+            (me["username"],),
+        )
+        _nr_row = cur.fetchone()
+        if _nr_row:
+            _saved_race_name = _nr_row[0] or _saved_race_name
+            _saved_race_date = _nr_row[1] or ""
+    except Exception:
+        pass
+
+    # Compact top scoreboard card
+    with st.container(border=True):
+        _s1, _s2, _s3 = st.columns([2, 1, 1])
+        with _s1:
+            _goal_mi = max(10.0, float(me.get("avg_weekly_miles") or 20.0))
+            _pct = min(1.0, _wk_mi_live / _goal_mi) if _goal_mi > 0 else 0.0
+            st.markdown(f"**This Week:** `{_wk_mi_live:.1f}` / `{_goal_mi:.0f} mi`")
+            st.progress(_pct)
+            st.caption(f"{_days_left} day(s) left in the week")
+        with _s2:
+            st.metric("Consistency Streak", f"{_streak_wks} wk{'s' if _streak_wks != 1 else ''}")
+        with _s3:
+            if _saved_race_name:
+                _cd_label = _saved_race_name
+                if _saved_race_date:
+                    try:
+                        _d_left = (_udt.date.fromisoformat(_saved_race_date) - _today).days
+                        _cd_label = f"{max(0, _d_left)}d"
+                    except Exception:
+                        _cd_label = "Set"
+                st.metric("Next Race", _cd_label, _saved_race_name[:22])
+            else:
+                st.metric("Next Race", "Not set")
+
+    # 4. One-tap ?crew= invite link & shareable group-chat text
+    with st.expander("🔗 Invite Teammates & Share Challenge", expanded=False):
+        _default_crew = (me.get("team") or me.get("city") or me["username"]).strip()
+        _crew_name = st.text_input("Team / Crew Name", value=_default_crew, key="rr_crew_slug_in").strip()
+        _slug = _uup.quote(_crew_name.lower().replace(" ", "-")) if _crew_name else "team"
+        _invite_url = f"https://runningrivals.net/?crew={_slug}"
+        _share_msg = (
+            f"I'm at {_wk_mi_live:.1f} mi this week on Running Rivals — "
+            f"think you can beat my handicap? {_invite_url}"
+        )
+        st.caption("Team Invite Link:")
+        st.code(_invite_url, language=None)
+        st.caption("Copy-and-paste message for your group chat:")
+        st.code(_share_msg, language=None)
+
     from pace_lab import render_pace_lab
     render_pace_lab()
     # Upcoming local races & suggested picks
@@ -498,8 +597,19 @@ with tab_feed:
                                 st.caption(r["reason"])
                         with c_btn:
                             if st.button("Set Next Race", key=f"rr_set_race_{idx}"):
-                                st.session_state["next_race_pick"] = r.get("name", "")
-                                st.success(f"Saved: {r.get('name', '')}")
+                                _rname = r.get("name", "")
+                                _rdate = str(r.get("date", "") or "")
+                                st.session_state["next_race_pick"] = _rname
+                                try:
+                                    cur.execute(
+                                        "INSERT INTO user_next_race (username, race_name, race_date) VALUES (?, ?, ?) "
+                                        "ON CONFLICT(username) DO UPDATE SET race_name=excluded.race_name, race_date=excluded.race_date",
+                                        (me["username"], _rname, _rdate),
+                                    )
+                                    conn.commit()
+                                except Exception:
+                                    pass
+                                st.success(f"Saved: {_rname}")
                 if others:
                     st.markdown("**More Upcoming Nearby**")
                     for r in others:
