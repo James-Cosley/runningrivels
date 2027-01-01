@@ -578,14 +578,47 @@ def render_rivals_tab(conn, my_user: str):
 # 6. COMPATIBILITY WRAPPERS FOR app.py
 # =====================================================================
 
-def compute_mileage_handicap(my_avg_mi: float, rival_avg_mi: float) -> float:
-    """Return simple weekly mileage handicap factor between two runners."""
-    try:
-        a = max(0.1, float(my_avg_mi or 0.0))
-        b = max(0.1, float(rival_avg_mi or 0.0))
-        return round(a / b, 2)
-    except Exception:
-        return 1.0
+def compute_mileage_handicap(*args, **kwargs) -> dict:
+    """
+    Backwards-compatible mileage handicap helper.
+    Supports both:
+      - 2 args: (my_avg_mi, rival_avg_mi) -> returns float ratio
+      - 6 args: (me_user, my_base, opp_user, opp_base, my_wk, opp_wk) -> returns handicap dict
+    """
+    if len(args) == 2:
+        try:
+            a = max(0.1, float(args[0] or 0.0))
+            b = max(0.1, float(args[1] or 0.0))
+            return round(a / b, 2)
+        except Exception:
+            return 1.0
+
+    if len(args) >= 6:
+        me_user, my_base, opp_user, opp_base, my_wk, opp_wk = args[:6]
+        try:
+            a_base = max(0.1, float(my_base or 0.0))
+            b_base = max(0.1, float(opp_base or 0.0))
+            a_wk = float(my_wk or 0.0)
+            b_wk = float(opp_wk or 0.0)
+            ratio = round(a_base / b_base, 2)
+            a_pct = round((a_wk / a_base) * 100.0, 1)
+            b_pct = round((b_wk / b_base) * 100.0, 1)
+            return {
+                "ratio": ratio,
+                "me": me_user,
+                "opp": opp_user,
+                "my_base": a_base,
+                "opp_base": b_base,
+                "my_wk": a_wk,
+                "opp_wk": b_wk,
+                "my_pct": a_pct,
+                "opp_pct": b_pct,
+                "diff_pct": round(a_pct - b_pct, 1),
+            }
+        except Exception:
+            pass
+
+    return {"ratio": 1.0, "my_pct": 0.0, "opp_pct": 0.0, "diff_pct": 0.0}
 
 
 def render_prelogin_rival_picker():
