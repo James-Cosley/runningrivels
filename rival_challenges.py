@@ -385,7 +385,8 @@ def render_rival_challenges(conn, me: dict):
                     st.success(f"Challenge sent to **{r_dn}**! They received a notification with the handicap.")
                     st.rerun()
 
-    st.warning("You have reached the maximum of **5 active challenges**. Remove a rival below to add a new one.")
+    else:
+        st.warning("You have reached the maximum of **5 active challenges**. Remove a rival below to add a new one.")
 
 # --- Active Rivals, Season Status, Leaderboard & Remove Button ---
     for cid, r_un, ev_name, up_race, up_date, my_base, r_base, h_sec, h_who in active_list:
