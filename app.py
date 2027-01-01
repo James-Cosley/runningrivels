@@ -6,7 +6,7 @@ import streamlit as st
 import db
 # [cleaned] import strava_an_pack
 # [cleaned] import anet_100_pack
-import strava_anet_pro
+# [cleaned] import strava_anet_pro
 # [cleaned] import strava_anet_50
 # [cleaned] import account_manager
 import rival_challenges
@@ -1414,7 +1414,7 @@ with tab_profile:
 # [cleaned] anet_100_pack.render_anet_100_pack(conn, me)
 
 
-strava_anet_pro.render_strava_anet_pro(conn, me)
+# [cleaned] strava_anet_pro.render_strava_anet_pro(conn, me)
 
 
 # [cleaned] strava_anet_50.render_sa50_pack(conn, me)
