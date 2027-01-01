@@ -47,15 +47,15 @@ def render_sa50_pack(conn, me: dict):
     user = me.get("username", "")
     name = me.get("display_name") or user or "Athlete"
 
-    st.markdown("## Run Log × Running Rivals — 50-Upgrade Suite")
+    st.markdown("## Running Rivals")
 
     t1, t2, t3, t4, t5, t6 = st.tabs([
-        "Feed (1–10)",
-        "PRs & Flags (11–20)",
-        "Rivals (21–30)",
-        "Team & Meets (31–40)",
-        "Pace Lab (41–45)",
-        "UX & Export (46–50)",
+        "Feed",
+        "PRs & Flags",
+        "Rivals",
+        "Team & Meets",
+        "Pace Lab",
+        "UX & Export",
     ])
 
     # 1–10: Activity Feed Polish
