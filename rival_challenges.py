@@ -9,6 +9,10 @@ import math
 import streamlit as st
 try:
     import rival_extras
+try:
+    import rival_arcade
+except Exception:
+    rival_arcade = None
 except Exception:
     rival_extras = None
 
@@ -412,6 +416,11 @@ def render_rivals_tab(conn, my_user: str):
     # --- Rivalry Rank, XP & Weekly Nemesis Banner ---
     if rival_extras:
         rival_extras.render_rival_xp_banner(active_list, me_p, profiles)
+
+    # --- Season Banner & Weekly Awards ---
+    if rival_arcade:
+        rival_arcade.render_season_and_awards(profiles, active_list, me_p)
+        rival_arcade.render_side_challenges_panel(conn, my_user, active_list, profiles)
 
     # --- Active Rival Head-to-Head Cards ---
     if active_list:
