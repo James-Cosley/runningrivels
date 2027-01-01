@@ -786,6 +786,11 @@ with tab_feed:
             pro_plan.render_admin_payment_banner(conn, _banner_user)
     except Exception:
         pass
+    try:
+        import pwa_install
+        pwa_install.render_get_app_button()
+    except Exception:
+        pass
     _pro_set = set()
     try:
         cur.execute("SELECT username FROM users WHERE COALESCE(is_pro, 0) = 1")
