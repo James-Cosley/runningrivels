@@ -508,6 +508,45 @@ with tab_feed:
         else:
             st.caption("Enter your city above to see upcoming races and our picks for you.")
 
+    # Today's Suggested Workout
+    import datetime as _dt
+    with st.expander("🏃 Today's Suggested Workout", expanded=True):
+        _w_c1, _w_c2 = st.columns([2, 2])
+        with _w_c1:
+            _w_ev = st.selectbox(
+                "Training Focus",
+                ["1600m", "800m", "3200m", "5K XC", "5K Road", "10K"],
+                key="rr_workout_ev",
+            )
+        with _w_c2:
+            _w_feel = st.selectbox(
+                "How are you feeling today?",
+                ["Good / Normal", "Legs feel heavy / tired", "Fresh & ready to push"],
+                key="rr_workout_feel",
+            )
+
+        _dow = _dt.date.today().weekday()  # 0=Mon .. 6=Sun
+        _plan = {
+            0: ("Easy Run + Strides", "25–35 min easy conversational pace, then 4×100m relaxed strides."),
+            1: ("Track / Speed Session", f"Warm up 10 min, then {_w_ev}-paced repeats with full jog recovery, cool down 10 min."),
+            2: ("Easy Recovery Run", "20–30 min very easy pace to keep legs loose."),
+            3: ("Tempo / Threshold", "Warm up 10 min, 15–20 min comfortably hard steady effort, cool down 10 min."),
+            4: ("Pre-Meet / Shakeout", "15–20 min easy jog + dynamic drills and 3–4 light strides."),
+            5: ("Long Run (or Race Day)", "40–60 min steady aerobic pace — keep it controlled."),
+            6: ("Rest or Light Cross-Training", "Take a full rest day, stretch, or do 20–30 min easy cycling/walking."),
+        }
+        _title, _desc = _plan[_dow]
+
+        if _w_feel == "Legs feel heavy / tired":
+            _title = "Recovery Swap: Easy Day or Rest"
+            _desc = "Listen to your body — swap today for 15–25 min very easy jogging, light stretching, or a full rest day."
+        elif _w_feel == "Fresh & ready to push" and _dow in (0, 2, 4):
+            _desc += " Since you're feeling good, keep the final mile slightly quicker while staying relaxed."
+
+        st.markdown(f"**{_title}**")
+        st.write(_desc)
+        st.caption("Always adjust distance and intensity based on your coach's plan and how your body feels.")
+
     my_wk = db.get_weekly_mileage(cur, me["username"])
     goal_mi = float(me.get("weekly_goal_mi") or 25.0)
     cur.execute("SELECT run_date FROM runs WHERE username = ?", (me["username"],))
