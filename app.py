@@ -688,6 +688,12 @@ with tab_feed:
             st.success(f"🔥 14-Day Streak! You claimed 1 of the 5 Founding Pro spots (free for 1 year). {_spots_left} spots left!")
         elif _spots_left > 0:
             st.caption(f"🔥 14-Day Streak Challenge: {_spots_left}/5 free 1-year Pro spots remaining!")
+        _awarded50, _spots50 = pro_plan.claim_50_day_streak_reward(conn, _reward_user, int(my_streak or 0))
+        if _awarded50:
+            st.balloons()
+            st.success(f"🏆 50-Day Streak! You claimed 1 of the 10 Pro spots (1 year added!). {_spots50} spots left!")
+        elif _spots50 > 0:
+            st.caption(f"🏆 50-Day Streak Challenge: {_spots50}/10 free 1-year Pro spots remaining!")
     except Exception:
         pass
     cur.execute("SELECT COALESCE(SUM(distance_mi),0), COUNT(*) FROM runs WHERE username = ?", (me["username"],))

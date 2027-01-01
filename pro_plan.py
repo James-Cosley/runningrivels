@@ -19,6 +19,7 @@ def ensure_pro_schema(conn):
     for col_sql in (
         "ALTER TABLE users ADD COLUMN pro_expires_at TEXT",
         "ALTER TABLE users ADD COLUMN streak_reward_claimed INTEGER DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN streak50_reward_claimed INTEGER DEFAULT 0",
     ):
         try:
             cur.execute(col_sql)
@@ -160,6 +161,60 @@ def _call_gemini_plan(payload: dict, api_key: str) -> list:
 
     text = raw["candidates"][0]["content"]["parts"][0]["text"]
     return json.loads(text)
+
+
+def get_streak50_reward_spots_left(conn, limit: int = 10) -> int:
+    """Return how many of the first-N 50-day streak reward spots remain."""
+    ensure_pro_schema(conn)
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) FROM users WHERE COALESCE(streak50_reward_claimed, 0) = 1")
+        claimed = int(cur.fetchone()[0] or 0)
+        return max(0, limit - claimed)
+    except Exception:
+        return 0
+
+
+def claim_50_day_streak_reward(conn, username: str, current_streak: int, limit: int = 10) -> tuple:
+    """
+    Grant 1 year of Pro to the first `limit` users who reach a 50-day streak.
+    If the user already has a future pro_expires_at, extend it by 365 days.
+    Returns (awarded_bool, spots_left_after).
+    """
+    ensure_pro_schema(conn)
+    if current_streak < 50 or not username:
+        return (False, get_streak50_reward_spots_left(conn, limit))
+
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT COALESCE(streak50_reward_claimed, 0), pro_expires_at FROM users WHERE username = ?",
+        (username,),
+    )
+    row = cur.fetchone()
+    if row and int(row[0]) == 1:
+        return (False, get_streak50_reward_spots_left(conn, limit))
+
+    cur.execute("SELECT COUNT(*) FROM users WHERE COALESCE(streak50_reward_claimed, 0) = 1")
+    claimed = int(cur.fetchone()[0] or 0)
+    if claimed >= limit:
+        return (False, 0)
+
+    base_date = dt.date.today()
+    if row and row[1]:
+        try:
+            existing_exp = dt.date.fromisoformat(str(row[1])[:10])
+            if existing_exp > base_date:
+                base_date = existing_exp
+        except Exception:
+            pass
+
+    exp_date = (base_date + dt.timedelta(days=365)).isoformat()
+    cur.execute(
+        "UPDATE users SET is_pro = 1, streak50_reward_claimed = 1, pro_expires_at = ? WHERE username = ?",
+        (exp_date, username),
+    )
+    conn.commit()
+    return (True, max(0, limit - (claimed + 1)))
 
 
 def render_pro_tab(conn, username: str):
