@@ -1192,6 +1192,31 @@ with tab_team:
     st.code(invite_url, language="text")
     st.caption("Share this invite link with teammates—it auto-fills your team name when they sign up!")
 
+    # --- First Team to 500 Miles Pro Challenge ---
+    try:
+        import pro_plan
+        if my_team and my_team != "Independent":
+            cur.execute(
+                """SELECT COALESCE(SUM(r.distance_mi), 0)
+                   FROM runs r JOIN users u ON r.username = u.username
+                   WHERE u.team = ?""",
+                (my_team,),
+            )
+            _team_alltime_mi = float(cur.fetchone()[0] or 0)
+            _awarded_team, _winner_name = pro_plan.claim_team_500_mile_reward(conn, my_team, _team_alltime_mi)
+            if _awarded_team:
+                st.balloons()
+                st.success(f"🏆 {my_team} hit 500 miles FIRST! Every member gets Running Rivals Pro for 1 year!")
+            elif _winner_name:
+                st.info(f"🏆 First Team to 500 Miles Challenge won by **{_winner_name}**!")
+            else:
+                st.progress(
+                    min(1.0, _team_alltime_mi / 500.0),
+                    text=f"Team 500-Mile Pro Challenge: {_team_alltime_mi:.1f} / 500 mi",
+                )
+    except Exception:
+        pass
+
     cur.execute("SELECT weekly_goal_mi FROM team_goals WHERE team = ?", (my_team,))
     tg_row = cur.fetchone()
     crew_goal = float(tg_row[0]) if tg_row else 100.0

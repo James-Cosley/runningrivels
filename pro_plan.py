@@ -270,7 +270,7 @@ def claim_team_500_mile_reward(conn, team_name: str, team_miles: float, target: 
 
     # Check every member on the winning team and grant/extend Pro by 365 days
     cur.execute(
-        "SELECT username, pro_expires_at FROM users WHERE school = ? OR team = ?",
+        "SELECT username, pro_expires_at FROM users WHERE team = ?",
         (team_name, team_name),
     )
     members = cur.fetchall() or []
