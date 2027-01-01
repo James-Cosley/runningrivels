@@ -679,6 +679,17 @@ with tab_feed:
     cur.execute("SELECT run_date FROM runs WHERE username = ?", (me["username"],))
     my_dates = [r[0] for r in cur.fetchall()]
     my_streak = extras.calc_streak(my_dates)
+    try:
+        import pro_plan
+        _reward_user = me["username"] if "me" in dir() and isinstance(me, dict) else st.session_state.get("username", "")
+        _awarded, _spots_left = pro_plan.claim_14_day_streak_reward(conn, _reward_user, int(my_streak or 0))
+        if _awarded:
+            st.balloons()
+            st.success(f"🔥 14-Day Streak! You claimed 1 of the 5 Founding Pro spots (free for 1 year). {_spots_left} spots left!")
+        elif _spots_left > 0:
+            st.caption(f"🔥 14-Day Streak Challenge: {_spots_left}/5 free 1-year Pro spots remaining!")
+    except Exception:
+        pass
     cur.execute("SELECT COALESCE(SUM(distance_mi),0), COUNT(*) FROM runs WHERE username = ?", (me["username"],))
     tot_mi, tot_runs = cur.fetchone()
     cur.execute("SELECT COUNT(*) FROM meets WHERE username = ?", (me["username"],))
