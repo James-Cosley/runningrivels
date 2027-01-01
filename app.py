@@ -1331,7 +1331,7 @@ with tab_profile:
                 sets.append(f"{ck}=?")
                 vals.append(cv.strip())
             vals.append(me["username"])
-            cur.execute(f"UPDATE users SET {', '.join(sets)} WHERE username=?", vals)
+            cur.execute(f"UPDATE users SET {', '.join(sets)} WHERE username=?", tuple(vals))
             db.safe_sync(conn, is_turso)
             st.success("Profile & PRs saved!")
             st.rerun()
