@@ -428,6 +428,54 @@ def _grant_pro_days(conn, username: str, days: int):
     return new_exp
 
 
+
+def _notify_admin_payment(username: str, method: str, plan: str, note: str, created_at: str):
+    """Send a Discord webhook and/or SMTP email alert on new payment requests."""
+    msg = (
+        f"New Running Rivals Pro Payment Request\n"
+        f"- Runner: {username}\n"
+        f"- Method: {method}\n"
+        f"- Plan: {plan}\n"
+        f"- Note: {note or '(none)'}\n"
+        f"- Time (UTC): {created_at}"
+    )
+
+    # 1. Discord Webhook (recommended — instant phone push)
+    webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    if webhook_url:
+        try:
+            import json
+            import urllib.request
+            req = urllib.request.Request(
+                webhook_url,
+                data=json.dumps({"content": msg}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "User-Agent": "RunningRivals/1.0"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=5)
+        except Exception:
+            pass
+
+    # 2. Optional Email Alert (SMTP, e.g., Gmail App Password)
+    smtp_user = os.environ.get("ALERT_SMTP_USER", "").strip()
+    smtp_pass = os.environ.get("ALERT_SMTP_PASS", "").strip()
+    alert_to = os.environ.get("ALERT_EMAIL_TO", smtp_user).strip()
+    if smtp_user and smtp_pass and alert_to:
+        try:
+            import smtplib
+            from email.message import EmailMessage
+            em = EmailMessage()
+            em["Subject"] = f"[Running Rivals] New {method} payment from {username}"
+            em["From"] = smtp_user
+            em["To"] = alert_to
+            em.set_content(msg)
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=8) as s:
+                s.login(smtp_user, smtp_pass)
+                s.send_message(em)
+        except Exception:
+            pass
+
+
 def render_payment_section(conn, username: str):
     """Render Zelle & PayPal manual upgrade instructions, request form, and admin queue."""
     from datetime import datetime
@@ -436,6 +484,7 @@ def render_payment_section(conn, username: str):
     admin_user = os.environ.get("ADMIN_USERNAME", "James").strip().lower()
 
     st.markdown("#### Upgrade with Zelle or PayPal")
+    st.markdown("**Pricing:** `$5 / month` or `$50 / year` *(save $10 — 2 months free!)*")
     if zelle_info or paypal_url:
         c1, c2 = st.columns(2)
         with c1:
@@ -457,7 +506,7 @@ def render_payment_section(conn, username: str):
     with st.form("manual_payment_form", clear_on_submit=True):
         st.markdown("**Already sent payment?** Submit it below for quick activation:")
         p_method = st.selectbox("Payment Method", ["Zelle", "PayPal"])
-        p_plan = st.selectbox("Plan", ["Monthly (30 days)", "Annual (365 days)"])
+        p_plan = st.selectbox("Plan", ["Monthly — $5 (30 days)", "Annual — $50 (365 days)"])
         p_note = st.text_input("Sender Name / Confirmation Note")
         submitted = st.form_submit_button("I Sent Payment")
         if submitted:
@@ -467,6 +516,13 @@ def render_payment_section(conn, username: str):
                 (username, p_method, p_plan, p_note.strip(), "pending", datetime.utcnow().strftime("%Y-%m-%d %H:%M")),
             )
             conn.commit()
+            _notify_admin_payment(
+                username,
+                p_method,
+                p_plan,
+                p_note.strip(),
+                datetime.utcnow().strftime("%Y-%m-%d %H:%M"),
+            )
             st.success("Request submitted! Pro will be activated as soon as payment is confirmed.")
 
     if str(username).strip().lower() == admin_user:
