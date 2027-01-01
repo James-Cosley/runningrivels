@@ -766,18 +766,20 @@ with tab_rank:
         ).fetchone()
         _my_wk = float(_my_wk_row[0]) if _my_wk_row and _my_wk_row[0] else 0.0
 
-        _all_users = cur.execute("SELECT username, COALESCE(display_name, username) FROM users").fetchall()
-        for _u, _dn in _all_users:
-            _b_row = cur.execute(
-                "SELECT COALESCE(SUM(distance_mi), 0) / 4.0 FROM runs WHERE username = ? AND run_date >= date('now', '-28 days')",
-                (_u,),
-            ).fetchone()
-            _u_base = float(_b_row[0]) if _b_row and _b_row[0] else 10.0
-            _w_row = cur.execute(
-                "SELECT COALESCE(SUM(distance_mi), 0) FROM runs WHERE username = ? AND run_date >= date('now', '-7 days')",
-                (_u,),
-            ).fetchone()
-            _u_wk = float(_w_row[0]) if _w_row and _w_row[0] else 0.0
+        _stats = cur.execute(
+            """
+            SELECT u.username,
+                   COALESCE(u.display_name, u.username) AS dn,
+                   COALESCE(SUM(CASE WHEN r.run_date >= date('now', '-28 days') THEN r.distance_mi ELSE 0 END), 0) / 4.0 AS base_mi,
+                   COALESCE(SUM(CASE WHEN r.run_date >= date('now', '-7 days') THEN r.distance_mi ELSE 0 END), 0) AS wk_mi
+            FROM users u
+            LEFT JOIN runs r ON u.username = r.username
+            GROUP BY u.username, u.display_name
+            """
+        ).fetchall()
+        for _u, _dn, _u_base_raw, _u_wk_raw in _stats:
+            _u_base = float(_u_base_raw) if _u_base_raw else 10.0
+            _u_wk = float(_u_wk_raw) if _u_wk_raw else 0.0
             _hc = compute_mileage_handicap(me["username"], _my_base, _u, _u_base, _my_wk, _u_wk)
             _h_rows.append({
                 "Runner": _dn,
