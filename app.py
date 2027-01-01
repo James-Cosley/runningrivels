@@ -750,14 +750,15 @@ with tab_feed:
     _cmts_map = {}
     if _run_ids:
         _rph = ",".join("?" for _ in _run_ids)
+        _run_ids_t = tuple(_run_ids)
         for _krid, _kem, _kcnt in cur.execute(
             f"SELECT run_id, emoji, COUNT(*) FROM kudos WHERE run_id IN ({_rph}) GROUP BY run_id, emoji",
-            _run_ids,
+            _run_ids_t,
         ).fetchall():
             _kudos_map[(_krid, _kem)] = _kcnt
         for _crid, _cu, _cb in cur.execute(
             f"SELECT run_id, username, body FROM run_comments WHERE run_id IN ({_rph}) ORDER BY id ASC",
-            _run_ids,
+            _run_ids_t,
         ).fetchall():
             _cmts_map.setdefault(_crid, [])
             if len(_cmts_map[_crid]) < 5:
