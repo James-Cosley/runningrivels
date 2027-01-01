@@ -135,7 +135,7 @@ def search_athletic_net_one_call(city: str, event_name: str, pr_str: str, gender
         f'"pr_display":"{target_disp}","pr_sec":{round(target_sec, 2)}}}]'
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
     payload = {
         "generationConfig": {"responseMimeType": "application/json"},
         "contents": [{"parts": [{"text": prompt}]}],
