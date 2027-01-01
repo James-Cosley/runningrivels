@@ -541,3 +541,40 @@ def render_rivals_tab(conn, my_user: str):
                 if st.button("Challenge ⚔️", key=f"add_rival_{op['username']}", type="primary"):
                     _add_rival(conn, my_user, op["username"])
                     st.rerun()
+
+
+# =====================================================================
+# 6. COMPATIBILITY WRAPPERS FOR app.py
+# =====================================================================
+
+def compute_mileage_handicap(my_avg_mi: float, rival_avg_mi: float) -> float:
+    """Return simple weekly mileage handicap factor between two runners."""
+    try:
+        a = max(0.1, float(my_avg_mi or 0.0))
+        b = max(0.1, float(rival_avg_mi or 0.0))
+        return round(a / b, 2)
+    except Exception:
+        return 1.0
+
+
+def render_prelogin_rival_picker():
+    """Optional pre-login teaser hook expected by app.py line 319."""
+    return None
+
+
+def save_pending_rival_if_any(conn, me):
+    """Handle any pending rival username saved in session_state."""
+    try:
+        pending = st.session_state.pop("pending_rival", None)
+        my_user = me["username"] if isinstance(me, dict) else str(me or "")
+        if pending and my_user and str(pending) != my_user:
+            ensure_rival_schema(conn)
+            _add_rival(conn, my_user, str(pending))
+    except Exception:
+        pass
+
+
+def render_rival_challenges(conn, me):
+    """Entry point called by app.py line 860 (accepts me dict or username str)."""
+    my_user = me["username"] if isinstance(me, dict) else str(me or "")
+    render_rivals_tab(conn, my_user)
