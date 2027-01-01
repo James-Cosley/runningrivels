@@ -561,7 +561,29 @@ def render_payment_section(conn, username: str):
                 st.rerun()
 
 
+
+def render_admin_payment_banner(conn, username: str):
+    """Show an in-app banner alert to the admin when pending payments exist."""
+    admin_user = os.environ.get("ADMIN_USERNAME", "James").strip().lower()
+    if str(username).strip().lower() != admin_user:
+        return
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) FROM payment_requests WHERE status = 'pending'")
+        row = cur.fetchone()
+        count = int(row[0]) if row and row[0] else 0
+        if count > 0:
+            label = "payment request" if count == 1 else "payment requests"
+            st.warning(
+                f"🔔 **{count} pending Pro {label}** waiting for your approval! "
+                "Scroll down to **Admin: Pending Payment Requests** to review."
+            )
+    except Exception:
+        pass
+
+
 def render_pro_tab(conn, username: str):
+    render_admin_payment_banner(conn, username)
     """Render the Running Rivals Pro dashboard & AI Training Plan builder."""
     ensure_pro_schema(conn)
     pro = is_user_pro(conn, username)
