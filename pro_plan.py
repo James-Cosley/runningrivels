@@ -561,6 +561,17 @@ def render_payment_section(conn, username: str):
                 st.rerun()
 
         with st.expander("Payment History (Approved & Rejected)"):
+            cur.execute("SELECT plan FROM payment_requests WHERE status = 'approved'")
+            approved_plans = [str(r[0]) for r in (cur.fetchall() or [])]
+            annual_count = sum(1 for pl in approved_plans if "Annual" in pl)
+            monthly_count = len(approved_plans) - annual_count
+            total_rev = (annual_count * 50) + (monthly_count * 5)
+
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Total Approved Revenue", f"${total_rev:,}")
+            m2.metric("Monthly ($5)", monthly_count)
+            m3.metric("Annual ($50)", annual_count)
+
             cur.execute(
                 "SELECT id, username, method, plan, reference_note, status, created_at "
                 "FROM payment_requests WHERE status IN ('approved', 'rejected') "
