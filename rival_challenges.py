@@ -613,12 +613,14 @@ def compute_mileage_handicap(*args, **kwargs) -> dict:
                 "opp_wk": b_wk,
                 "my_pct": a_pct,
                 "opp_pct": b_pct,
+                "my_score": a_pct,
+                "rival_score": b_pct,
                 "diff_pct": round(a_pct - b_pct, 1),
             }
         except Exception:
             pass
 
-    return {"ratio": 1.0, "my_pct": 0.0, "opp_pct": 0.0, "diff_pct": 0.0}
+    return {"ratio": 1.0, "my_pct": 0.0, "opp_pct": 0.0, "my_score": 0.0, "rival_score": 0.0, "diff_pct": 0.0}
 
 
 def render_prelogin_rival_picker():
